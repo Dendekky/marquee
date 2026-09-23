@@ -1,0 +1,291 @@
+# Marquee
+
+A self-hosted media server. Indexes local files, streams them to any browser on
+your network, and transcodes on the fly when the client cannot play the file as-is.
+
+Built around a **source abstraction**: the local disk library is one provider
+among many, so streaming providers can be added later without touching the
+server, the UI, or the player.
+
+## Quick start
+
+```bash
+npm install
+npm start
+```
+
+Then open the URL logged at startup — it prints your LAN address, which is what
+a TV or phone should use.
+
+## Configuration
+
+`marquee.config.json` in the project root:
+
+```json
+{
+  "port": 8080,
+  "host": "0.0.0.0",
+  "libraries": [
+    { "name": "Movies", "path": "D:/Movies", "kind": "movies" },
+    { "name": "TV",     "path": "E:/TV",     "kind": "tv" }
+  ]
+}
+```
+
+Press **Scan** in the UI (or `POST /api/scan`) after changing libraries.
+
+### External drives
+
+An offline library root is skipped wholesale and its rows are left untouched.
+Unplugging a drive will *not* wipe your library or watch history — the titles
+simply stop appearing until the drive returns. This is deliberate; see
+`src/scan/scanner.ts`.
+
+## How playback works
+
+Three modes, picked per file in `src/stream/compat.ts`:
+
+| Mode | When | Cost |
+|---|---|---|
+| **direct** | Browser-playable container *and* codecs | none — raw bytes with range seeking |
+| **remux** | Codecs fine, container wrong (most MKVs) | negligible — `-c copy`, no re-encode |
+| **transcode** | HEVC, DTS, AC-3, anything unplayable | real — hardware encoder |
+
+The remux path matters: most libraries are majority-MKV, and rewrapping is
+roughly disk speed where a full transcode would pin the CPU.
+
+Decisions are **per client and per stream**. The player detects what it can
+decode with `canPlayType` and sends it as `?caps=h264,hevc,aac,ac3,…` on every
+stream request; the server (`plan()` in `src/stream/compat.ts`) copies each
+stream the client can handle and re-encodes only the one it cannot. In
+practice: a desktop browser gets H.264 + AC-3 with just the audio converted,
+while an LG TV — which decodes HEVC and AC-3 natively but refuses Matroska —
+gets its MKVs rewrapped with nothing re-encoded at all. Without `caps`, the
+conservative desktop set applies.
+
+Whatever goes through ffmpeg is wrapped in the client's **stream format**:
+fragmented MP4 for browsers, or an MPEG transport stream for a client that
+sends `ts` in its `caps`. The two carry different codec sets (no VP9/AV1,
+Vorbis or FLAC in a transport stream), and the planner accounts for that when
+it decides what can be copied.
+
+### What the LG webOS pipeline actually accepts
+
+Measured on a 65UQ70006LB (webOS 22), driving the TV's own `<video>` through
+the remote inspector, because `canPlayType` is not to be trusted there:
+
+| Stream | Result |
+|---|---|
+| Any progressive MP4, direct | **stalls** after ~320 KB, no error, every file |
+| MKV, direct | plays (despite `canPlayType` saying no) |
+| Fragmented MP4 streamed from ffmpeg, any fragment layout | plays **two fragments, then freezes** — keyframe-only, timed, CMAF, all of them; the TV keeps downloading (~10 MB) but never demuxes fragment three |
+| Fragmented MP4 with AC-3 copied in | rejected instantly (`MEDIA_ERR_SRC_NOT_SUPPORTED`) |
+| **MPEG-TS** streamed from ffmpeg, H.264 or HEVC, AAC or AC-3 copied | **plays indefinitely**, seeked or not |
+| MPEG-TS with E-AC-3 copied in | freezes within two seconds |
+
+The two-fragment freeze is what looked like "audio but a black picture": the
+first couple of seconds play, then the pipeline sits on a frozen frame while
+the clock stops. So a TV client sends `nodirect` and `ts`, keeps `ac3`, and
+drops `eac3`: everything becomes a transport stream with video and audio
+copied, and only E-AC-3 (and anything a transport stream cannot carry) is
+converted. First frame is around a second.
+
+Debugging knobs on the stream routes: `?x=<variant>` selects a named mux
+variant (`MUX_VARIANTS` in `src/stream/transcode.ts` — `keyframes`, `timed`,
+`cmaf`, `ts` and a few timestamp variants, which is how the table above was
+produced); `?plain=1` drops the DLNA headers and `?full=1` answers `bytes=0-`
+with a 200. Every stream logs, on close, how many bytes the client actually
+read — that number is what distinguishes "rejected our headers" from "stopped
+decoding". `ares-inspect --device tv --app com.marquee.tv` opens a DevTools
+protocol proxy to the running TV app; `Page.captureScreenshot` needs
+`fromSurface: false` there or it returns black, and it can never show the
+video plane itself — read `currentTime` and `buffered` instead.
+
+The hardware encoder is **detected at startup by actually encoding a few
+frames** — `ffmpeg -encoders` only reports what the binary was compiled with,
+which says nothing about whether the driver works.
+
+## API
+
+| Route | Purpose |
+|---|---|
+| `GET /api/catalog?type=movie\|series&search=` | Browse, across all sources |
+| `GET /api/meta/:type/:id` | Detail; series include their episodes |
+| `GET /api/streams/:type/:id` | Every way to play it, best first |
+| `GET /api/stream/:mediaId` | Direct file, with HTTP range support |
+| `GET /api/transcode/:mediaId?t=` | ffmpeg pipe; `t` seeks in seconds |
+| `GET \| POST /api/progress/:mediaId` | Resume position |
+| `GET /api/continue` | Partially watched items, newest first |
+| `GET /api/subtitle/:id` | WebVTT, with any saved timing correction applied |
+| `POST /api/subtitle/:id/sync` | Save `{ offset, rate }` for a subtitle |
+| `GET /api/thumb/:mediaId` | Still frame, generated and cached on first request |
+| `POST /api/scan` | Re-index, then fetch metadata for anything new |
+| `POST /api/metadata?force=` | Metadata lookup alone |
+| `GET /api/status` | Counts, libraries, active encoder |
+
+## Adding a source
+
+Implement `Source` from `src/sources/types.ts` and register it:
+
+```ts
+import { register } from './sources/registry.ts'
+
+register({
+  id: 'example',
+  name: 'Example',
+  types: ['movie'],
+  async catalog(req) { /* ... */ },
+  async streams(type, id) { /* ... */ },
+})
+```
+
+`catalog` is optional — omit it for a stream-only source that resolves items
+discovered elsewhere. A failing source is isolated and never breaks a request.
+
+The interface is deliberately close in shape to Stremio's addon protocol, so an
+existing addon can be wrapped by an adapter rather than reimplemented.
+
+## Development
+
+```bash
+npm run dev        # watch mode
+npm test           # unit tests
+npm run typecheck  # tsc --noEmit
+```
+
+The filename parser (`src/scan/parse.ts`) is the fiddliest part and has the most
+tests. Add a case there before changing its heuristics — particularly around
+titles that contain year-shaped numbers (`1917`, `2012`, `Blade Runner 2049`).
+
+## Works, collections and duplicates
+
+The catalog addresses **works**, not files. A work is often backed by several
+files — a 1080p rip and a 360p re-encode of the same episode — and those
+collapse into one card, with the alternatives offered in the stream picker.
+
+Grouping happens in three passes, each safe only because of what precedes it:
+
+1. **Filename parsing** (`src/scan/parse.ts`) — seasons/episodes, absolute
+   fansub numbering, `Episode N`, release-group prefixes, year disambiguation.
+2. **Folder inference** (`inferNumberedSeries` in `src/scan/scanner.ts`) — a
+   folder of year-less files distinguished only by a number is a series.
+   This *cannot* be done per filename: `Rocky 4` and `Alien 3` are films.
+   The presence of a year is what keeps real box sets out of it.
+3. **Catalog grouping** (`src/sources/local.ts`) — identical keys merge,
+   year-less entries fold into a year-bearing twin when unambiguous, and a
+   folder holding several distinct films becomes a **collection**.
+
+## Subtitles
+
+Both sidecar files (`Movie.en.srt`, a `Subs/` folder) and subtitle streams
+muxed into the container are indexed. Everything is converted to **WebVTT** on
+request and cached — browsers reject SRT outright. Legacy files are frequently
+Windows-1252, so a failed decode is retried with explicit charsets before
+giving up. Bitmap subtitles (PGS/VobSub) are skipped: they would need OCR.
+
+### Timing correction
+
+Mistimed subtitles can be fixed while watching. In the player, `g`/`h` nudge
+the showing track 0.1 s earlier/later (`G`/`H` for 0.5 s), and the captions
+menu adds a **rate** control for drift that grows over time — the classic
+25 fps text on a 23.976 fps video, which gains about 2.5 s a minute; presets
+cover both directions.
+
+Nudges apply instantly to the cues already in the browser and are saved to the
+server ~1 s later, **per subtitle**, so the same file is fixed on every device.
+The server bakes the correction into the served WebVTT (`src/stream/retime.ts`)
+at request time, so the ffmpeg conversion cache is never invalidated.
+
+## Artwork and metadata
+
+Card art is a still pulled from the video at 20% of its runtime — opening
+frames are usually black or a distributor logo. Generated on first request and
+cached under `data/thumbs/`.
+
+With a TMDb key in `marquee.config.json` (or `TMDB_API_KEY` in the
+environment), posters, backdrops, overviews, genres and ratings are fetched
+once per work into the `metadata` table and never re-requested — misses are
+recorded too, so unparseable names are not retried on every scan. Series are
+grouped by their TMDb name, which is what merges "Boku No Hero Academia" and
+"My Hero Academia" into one show. Poster images are served from TMDb's CDN,
+not cached locally.
+
+## TV playback via DLNA
+
+Marquee is also a **UPnP/DLNA media server**, so a smart TV finds it in its own
+media player with no browser and no app: on an LG it appears under
+**Input → Home Dashboard**, on a Samsung under **Sources**. Enabled by default;
+`marquee.config.json` accepts `"dlna": { "enabled": true, "name": "Marquee", "host": "192.168.x.x" }`
+(`host` only matters on machines with several network adapters).
+
+The tree a TV browses: **Continue Watching · Movies · TV Shows · Collections**,
+with multi-season shows opening to season folders. Every entry carries poster
+art, year, duration and resolution.
+
+Playback over DLNA is deliberately **different from the browser**: the raw file
+is offered first, because a TV decodes far more than a browser does — MKV,
+HEVC, AC-3 and DTS all play direct, with byte-range seeking. The transcode is
+listed second as a fallback. For a library that is one-third HEVC, that means
+the TV path barely touches the CPU.
+
+Implementation lives in `src/dlna/`: `ssdp.ts` (discovery: M-SEARCH replies
+and periodic NOTIFY announcements — both are needed, TVs use both),
+`content.ts` (ObjectID tree → DIDL-Lite), `routes.ts` (device and service
+descriptions, SOAP control, event subscriptions). The device UUID is persisted
+in `data/dlna.json` so a TV does not accumulate one dead entry per restart.
+
+Not carried over DLNA: resume position (the protocol has no standard for it)
+and subtitle timing corrections (external subtitles over DLNA are vendor
+specific; on the roadmap).
+
+## TV app (LG webOS)
+
+DLNA cannot carry the UI, only a folder tree. For Marquee's own interface on
+an LG TV, `tv/webos/` is a webOS app: a small connect screen that remembers
+the server address, checks it answers, and hands the screen to the web UI —
+so the TV always runs the current version with no repackaging.
+
+```bash
+npm install -g @webos-tools/cli
+ares-package tv/webos -o dist                 # -> dist/com.marquee.tv_<ver>_all.ipk
+ares-setup-device                             # add the TV: its IP, port 9922, passphrase from Developer Mode
+ares-novacom --device tv --getkey             # once, with the Developer Mode passphrase
+ares-install --device tv dist/com.marquee.tv_0.1.0_all.ipk
+ares-launch  --device tv com.marquee.tv
+```
+
+Requires a free LG developer account and the **Developer Mode** app from the
+LG Content Store (Dev Mode Status and Key Server both on). LG expires Developer
+Mode sessions on a countdown that the app lets you extend; sideloaded apps stop
+until it is extended again. That is LG's policy for all sideloading.
+
+The web UI itself is TV-aware: arrow keys move focus spatially between cards
+and player controls (`moveFocus` in `src/web/app.js`, edge-based with a
+same-row preference so Right along the control bar never jumps to the
+scrubber), focus changes scroll the target into view by arithmetic rather than
+`scrollIntoView`, Back (webOS key 461) steps back through the app, the player
+handles the remote's media keys, and a CSS fallback covers webOS 22's
+Chromium 87 lacking `aspect-ratio`. Held seek keys are coalesced: the scrubber
+follows every repeat, the stream reopens once the key goes quiet.
+
+Two webOS rendering rules matter for the player: the TV composites video on a
+separate plane *behind* the page, so while something plays the page must be
+transparent over the picture (`html.playing` in `index.html`), and the
+`<video>` must not carry `crossorigin`, or the plane stays black with the audio
+still running.
+
+The connect screen retries its probe for about thirty seconds before showing
+the address form, and probes again the moment the app returns to the
+foreground — the TV's network stack is often still waking up when it relaunches
+the app after standby.
+
+## Not done yet
+
+- **Fire TV app** — the web UI works in Silk today; a native Android TV app with
+  ExoPlayer would decode MKV/HEVC/AC-3 on the stick itself
+- **"Play on TV"** — cast from the phone/laptop UI to a DLNA renderer (the LG
+  exposes `AVTransport`)
+- Users and profiles — progress is currently shared by everyone on the LAN
+- HLS, for seekable transcoded playback
+- Users and authentication — **currently anyone on your network has full access**
+- Remote access outside the LAN

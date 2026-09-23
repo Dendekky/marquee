@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Marquee</title>
+    <style>
+      :root {
+        --bg: #0b0c0f;
+        --surface: #15171c;
+        --surface-2: #1f2229;
+        --border: #2a2e37;
+        --text: #f1f2f4;
+        --muted: #9aa1ab;
+        --accent: #e5a00d;
+        --radius: 8px;
+        --gutter: 48px;
+      }
+
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      /* The hidden attribute must beat any display rule, or a hidden control
+         stays an invisible-but-focusable stop for the D-pad. */
+      [hidden] { display: none !important; }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        overflow-x: hidden;
+      }
+
+      a { color: inherit; text-decoration: none; }
+      button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+      button:focus-visible, a:focus-visible, .card:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; border-radius: 4px; }
+      img { display: block; }
+
+      /* ------------------------------------------------------------ header */
+
+      header {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        height: 64px;
+        padding: 0 var(--gutter);
+        background: linear-gradient(rgba(11, 12, 15, 0.95), rgba(11, 12, 15, 0));
+        transition: background 0.25s;
+      }
+      header.solid { background: rgba(11, 12, 15, 0.96); }
+
+      .brand { font-weight: 800; letter-spacing: 1px; color: var(--accent); font-size: 20px; }
+
+      nav { display: flex; gap: 20px; }
+      nav a { color: var(--muted); font-weight: 500; }
+      nav a.active, nav a:hover { color: var(--text); }
+
+      .search {
+        margin-left: auto;
+        width: 260px;
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 8px 12px;
+        font: inherit;
+        transition: width 0.2s, background 0.2s;
+      }
+      .search:focus { outline: none; width: 340px; background: rgba(255, 255, 255, 0.12); border-color: var(--border); }
+
+      main { min-height: 100vh; padding-bottom: 80px; }
+
+      /* -------------------------------------------------------------- hero */
+
+      .hero {
+        position: relative;
+        height: 68vh;
+        min-height: 420px;
+        display: flex;
+        align-items: flex-end;
+        padding: 0 var(--gutter) 60px;
+        background-size: cover;
+        background-position: center 20%;
+      }
+      .hero::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background:
+          linear-gradient(90deg, rgba(11, 12, 15, 0.92) 0%, rgba(11, 12, 15, 0.4) 55%, rgba(11, 12, 15, 0) 100%),
+          linear-gradient(0deg, var(--bg) 0%, rgba(11, 12, 15, 0) 45%);
+      }
+      .hero-body { position: relative; max-width: 620px; }
+      .hero h1 { margin: 0 0 10px; font-size: clamp(30px, 4.5vw, 56px); line-height: 1.05; font-weight: 800; }
+      .hero .meta-line { color: var(--muted); margin-bottom: 14px; }
+      .hero p { margin: 0 0 22px; font-size: 16px; color: #d7dae0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+      .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 26px;
+        border-radius: 6px;
+        font-weight: 700;
+        font-size: 16px;
+        background: rgba(255, 255, 255, 0.18);
+        transition: background 0.15s, transform 0.1s;
+      }
+      .btn:hover { background: rgba(255, 255, 255, 0.28); }
+      .btn:active { transform: scale(0.98); }
+      .btn.primary { background: var(--text); color: #000; }
+      .btn.primary:hover { background: #d9dbe0; }
+      .btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+      /* -------------------------------------------------------------- rows */
+
+      .row { margin: 28px 0 0; }
+      .row h2 { margin: 0 0 12px var(--gutter); font-size: 20px; font-weight: 700; }
+
+      .rail {
+        display: flex;
+        gap: 14px;
+        overflow-x: auto;
+        padding: 6px var(--gutter) 14px;
+        scroll-snap-type: x proximity;
+        scrollbar-width: none;
+      }
+      .rail::-webkit-scrollbar { display: none; }
+      /* Scroll-snap is a pointer/touch nicety; on a TV it fights programmatic
+         focus scrolling, and hover scaling has no pointer to react to. */
+      body.tv .rail { scroll-snap-type: none; }
+      body.tv .card:hover { transform: none; }
+      .rail .card { flex: 0 0 170px; scroll-snap-align: start; }
+      .rail .card.wide { flex-basis: 300px; }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+        gap: 22px 14px;
+        padding: 96px var(--gutter) 0;
+      }
+      .grid.tight { padding-top: 0; }
+
+      /* ------------------------------------------------------------- cards */
+
+      .card { display: block; text-align: left; transition: transform 0.18s; }
+      .card:hover { transform: scale(1.04); z-index: 2; }
+
+      .poster {
+        position: relative;
+        aspect-ratio: 2 / 3;
+        border-radius: var(--radius);
+        overflow: hidden;
+        background: linear-gradient(150deg, var(--surface-2), var(--surface));
+        display: grid;
+        place-items: center;
+        padding: 14px;
+        font-weight: 600;
+        text-align: center;
+        color: var(--muted);
+      }
+      .card.wide .poster { aspect-ratio: 16 / 9; }
+
+      .poster img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0;
+        transition: opacity 0.3s;
+      }
+      .poster img.loaded { opacity: 1; }
+
+      .card h3 { margin: 8px 0 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .card p { margin: 1px 0 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      .badge {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        z-index: 2;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        padding: 3px 7px;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.75);
+        color: var(--accent);
+      }
+
+      .progress-bar {
+        position: absolute;
+        left: 0; right: 0; bottom: 0;
+        height: 4px;
+        background: rgba(255, 255, 255, 0.25);
+        z-index: 2;
+      }
+      .progress-bar > i { display: block; height: 100%; background: var(--accent); }
+
+      /* ------------------------------------------------------------ detail */
+
+      .detail-hero {
+        position: relative;
+        min-height: 78vh;
+        display: flex;
+        align-items: flex-end;
+        padding: 120px var(--gutter) 40px;
+        background-size: cover;
+        background-position: center 20%;
+      }
+      .detail-hero::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background:
+          linear-gradient(90deg, rgba(11, 12, 15, 0.96) 0%, rgba(11, 12, 15, 0.55) 50%, rgba(11, 12, 15, 0.1) 100%),
+          linear-gradient(0deg, var(--bg) 0%, rgba(11, 12, 15, 0) 50%);
+      }
+      .detail-body { position: relative; display: flex; gap: 40px; align-items: flex-end; width: 100%; }
+      .detail-poster { flex: 0 0 220px; aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6); }
+      .detail-poster img { width: 100%; height: 100%; object-fit: cover; }
+      .detail-text { flex: 1; max-width: 760px; }
+      .detail-text h1 { margin: 0 0 10px; font-size: clamp(30px, 4vw, 52px); line-height: 1.05; font-weight: 800; }
+      .detail-text .meta-line { color: var(--muted); margin-bottom: 16px; display: flex; gap: 14px; flex-wrap: wrap; }
+      .detail-text .meta-line .rating { color: #46d369; font-weight: 700; }
+      .detail-text p.overview { margin: 0 0 24px; font-size: 16px; color: #d7dae0; }
+
+      .back {
+        position: fixed;
+        top: 78px; /* below the fixed header, not on top of the brand */
+        left: var(--gutter);
+        z-index: 25;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 14px 8px 10px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.55);
+        font-weight: 600;
+      }
+      .back svg { width: 20px; height: 20px; fill: currentColor; }
+
+      .section { padding: 34px var(--gutter) 0; }
+      .section h2 { margin: 0 0 14px; font-size: 20px; }
+
+      .season-picker { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+      .chip {
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .chip[aria-selected="true"], .chip:hover { color: var(--text); border-color: var(--text); }
+
+      .episodes { display: flex; flex-direction: column; gap: 6px; max-width: 980px; }
+      .episode {
+        display: grid;
+        grid-template-columns: 44px 200px 1fr auto;
+        gap: 18px;
+        align-items: center;
+        width: 100%;
+        padding: 12px;
+        border-radius: var(--radius);
+        text-align: left;
+        transition: background 0.15s;
+      }
+      .episode:hover, .episode:focus-visible { background: var(--surface-2); }
+      .episode .num { color: var(--muted); font-size: 20px; font-weight: 700; text-align: center; }
+      .episode .thumb { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--surface-2); }
+      .episode .thumb img { width: 100%; height: 100%; object-fit: cover; }
+      .episode .thumb svg { position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; fill: #fff; opacity: 0; transition: opacity 0.15s; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); }
+      .episode:hover .thumb svg { opacity: 1; }
+      .episode h4 { margin: 0 0 4px; font-size: 16px; }
+      .episode .sub { color: var(--muted); font-size: 14px; }
+      .episode .dur { color: var(--muted); font-size: 14px; }
+
+      .versions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 14px; }
+
+      .empty { color: var(--muted); padding: 140px var(--gutter); text-align: center; }
+      .empty code { background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
+
+      /* ------------------------------------------------------------ player */
+
+      /* On webOS the video is drawn on a hardware plane behind the page, and the
+         page must be transparent where the video sits or the picture is hidden
+         (audio plays, screen stays black). So nothing in the player paints an
+         opaque background; the html element goes black behind it instead. */
+      html.playing { background: #000; }
+      html.playing body { background: transparent; }
+      /* Nothing may sit behind the transparent player, on any platform. */
+      html.playing header, html.playing main { visibility: hidden; }
+      #player {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        background: transparent;
+        display: none;
+        user-select: none;
+      }
+      #player.open { display: block; }
+      #player.idle { cursor: none; }
+
+      #player video { width: 100%; height: 100%; object-fit: contain; background: transparent; }
+      #player video::cue { font-size: 1.15em; background: rgba(0,0,0,.6); }
+
+      .p-layer {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        pointer-events: none;
+        opacity: 1;
+        transition: opacity 0.3s;
+      }
+      #player.idle .p-layer { opacity: 0; }
+      .p-layer > * { pointer-events: auto; }
+
+      .p-top {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 20px 28px;
+        background: linear-gradient(rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0));
+      }
+      .p-top .title { font-weight: 700; font-size: 18px; }
+      .p-top .subtitle { color: var(--muted); font-size: 14px; }
+
+      .p-center {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        pointer-events: none;
+      }
+      .p-flash {
+        width: 96px;
+        height: 96px;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.55);
+        display: grid;
+        place-items: center;
+        opacity: 0;
+        transform: scale(0.8);
+      }
+      .p-flash.show { animation: flash 0.55s ease-out; }
+      .p-flash svg { width: 48px; height: 48px; fill: #fff; }
+      @keyframes flash { 0% { opacity: 0; transform: scale(.8); } 30% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.15); } }
+
+      .p-spinner {
+        width: 64px; height: 64px;
+        border: 4px solid rgba(255,255,255,.25);
+        border-top-color: #fff;
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+        display: none;
+      }
+      #player.buffering .p-spinner { display: block; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+
+      .p-bottom {
+        padding: 0 28px 22px;
+        background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.8));
+      }
+
+      .scrub {
+        position: relative;
+        height: 22px;
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+        margin-bottom: 8px;
+      }
+      .scrub .track { position: relative; width: 100%; height: 4px; background: rgba(255,255,255,.3); border-radius: 2px; transition: height .1s; }
+      .scrub:hover .track { height: 6px; }
+      .scrub .buffered { position: absolute; inset: 0 auto 0 0; background: rgba(255,255,255,.45); border-radius: 2px; }
+      .scrub .played { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 2px; }
+      .scrub .knob {
+        position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+        background: var(--accent); border-radius: 50%; transform: scale(0); transition: transform .1s;
+      }
+      .scrub:hover .knob, .scrub.dragging .knob { transform: scale(1); }
+      /* D-pad focus states: the scrubber grows and shows its knob; buttons light up. */
+      .scrub:focus { outline: none; }
+      .scrub:focus .track { height: 8px; }
+      .scrub:focus .knob { transform: scale(1.3); box-shadow: 0 0 0 4px rgba(229, 160, 13, 0.35); }
+      .ctl:focus-visible { outline: none; background: rgba(255, 255, 255, 0.28); box-shadow: 0 0 0 3px #fff; }
+      .menu button:focus-visible { outline: none; background: rgba(255, 255, 255, 0.14); }
+      .scrub .tip {
+        position: absolute; bottom: 22px; transform: translateX(-50%);
+        background: rgba(0,0,0,.85); padding: 3px 8px; border-radius: 4px; font-size: 12px;
+        display: none; white-space: nowrap;
+      }
+      .scrub:hover .tip { display: block; }
+
+      .controls { display: flex; align-items: center; gap: 6px; }
+      .controls .spacer { flex: 1; }
+      .ctl {
+        width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%;
+        transition: background .15s, transform .1s;
+      }
+      .ctl:hover { background: rgba(255,255,255,.14); }
+      .ctl:active { transform: scale(.94); }
+      .ctl svg { width: 26px; height: 26px; fill: #fff; }
+      .ctl.big svg { width: 32px; height: 32px; }
+      .ctl[disabled] { opacity: .35; pointer-events: none; }
+
+      .time { font-variant-numeric: tabular-nums; font-size: 14px; margin: 0 10px; color: #e5e7eb; }
+
+      .vol { display: flex; align-items: center; }
+      .vol input {
+        width: 0; opacity: 0; transition: width .2s, opacity .2s; accent-color: #fff; cursor: pointer;
+      }
+      .vol:hover input, .vol:focus-within input { width: 90px; opacity: 1; margin-right: 8px; }
+
+      .menu {
+        position: absolute;
+        bottom: 84px;
+        right: 28px;
+        min-width: 320px;
+        background: rgba(20, 22, 27, 0.96);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 0;
+        display: none;
+      }
+      .menu.open { display: block; }
+      .menu h5 { margin: 4px 14px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+      .menu button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 9px 14px; text-align: left; font-size: 14px; }
+      .menu button:hover { background: rgba(255,255,255,.08); }
+      .menu button[aria-checked="true"]::before { content: "✓"; color: var(--accent); }
+      .menu button:not([aria-checked="true"])::before { content: ""; width: 10px; display: inline-block; }
+
+      .next-up {
+        position: absolute;
+        right: 28px;
+        bottom: 110px;
+        display: none;
+        align-items: center;
+        gap: 14px;
+        padding: 10px 14px 10px 10px;
+        border-radius: 8px;
+        background: rgba(20, 22, 27, 0.92);
+        border: 1px solid var(--border);
+      }
+      .next-up.show { display: flex; }
+      .next-up img { width: 120px; aspect-ratio: 16/9; object-fit: cover; border-radius: 4px; }
+      .next-up small { display: block; color: var(--muted); font-size: 12px; }
+      .next-up b { font-size: 14px; }
+
+      .p-toast {
+        position: absolute;
+        left: 50%;
+        top: 16%;
+        transform: translateX(-50%);
+        padding: 10px 18px;
+        border-radius: 8px;
+        background: rgba(0, 0, 0, 0.75);
+        font-weight: 600;
+        font-size: 16px;
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 0.2s;
+        pointer-events: none;
+      }
+      .p-toast.show { opacity: 1; }
+
+      /* Subtitle sync controls live inside the captions menu but are laid out
+         as button rows, not the checklist the rest of the menu uses. */
+      .menu .sync { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
+      .menu .sync h5 .hint { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 6px; }
+      .menu .sync-row { display: flex; align-items: center; gap: 6px; padding: 4px 14px 6px; flex-wrap: wrap; }
+      .menu .sync button {
+        display: inline-flex;
+        width: auto;
+        padding: 5px 9px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        font-size: 13px;
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .menu .sync button::before { content: none; }
+      .menu .sync .val { min-width: 62px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
+      .menu .sync-row .hint { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+      /* TV browsers: webOS 22 ships Chromium 87, one release short of
+         aspect-ratio support. Without this every poster collapses to the
+         height of its caption. The padding hack reserves the same box. */
+      @supports not (aspect-ratio: 1 / 1) {
+        .poster, .detail-poster, .episode .thumb, .next-up img { position: relative; height: 0; overflow: hidden; }
+        .poster { padding: 0 0 150%; }
+        .card.wide .poster { padding-bottom: 56.25%; }
+        .detail-poster { padding-bottom: 150%; }
+        .episode .thumb { padding-bottom: 56.25%; }
+        .next-up img { padding-bottom: 56.25%; }
+        .poster > span { position: absolute; inset: 0; display: grid; place-items: center; padding: 14px; }
+        .detail-poster img { position: absolute; top: 0; left: 0; }
+      }
+
+      @media (max-width: 720px) {
+        :root { --gutter: 16px; }
+        .detail-body { flex-direction: column; align-items: flex-start; }
+        .detail-poster { flex-basis: auto; width: 140px; }
+        .episode { grid-template-columns: 32px 120px 1fr; }
+        .episode .dur { display: none; }
+        .search { width: 150px; }
+        .hero { height: 56vh; }
+      }
+    </style>
+  </head>
+
+  <body>
+    <header id="header">
+      <a class="brand" href="#/">MARQUEE</a>
+      <nav>
+        <a href="#/" data-route="home">Home</a>
+        <a href="#/movies" data-route="movies">Movies</a>
+        <a href="#/tv" data-route="tv">TV</a>
+      </nav>
+      <input class="search" id="search" type="search" placeholder="Search titles…" />
+    </header>
+
+    <main id="view"></main>
+
+    <div id="player" tabindex="-1">
+      <video id="video" playsinline></video>
+
+      <div class="p-center">
+        <div class="p-flash" id="p-flash"></div>
+        <div class="p-spinner"></div>
+      </div>
+
+      <div class="p-toast" id="p-toast"></div>
+
+      <div class="p-layer">
+        <div class="p-top">
+          <button class="ctl" id="p-back" title="Back (Esc)">
+            <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+          </button>
+          <div>
+            <div class="title" id="p-title"></div>
+            <div class="subtitle" id="p-subtitle"></div>
+          </div>
+        </div>
+
+        <div class="p-bottom">
+          <div class="scrub" id="scrub" tabindex="0" role="slider" aria-label="Seek">
+            <div class="track">
+              <div class="buffered" id="p-buffered"></div>
+              <div class="played" id="p-played"></div>
+              <div class="knob" id="p-knob"></div>
+            </div>
+            <div class="tip" id="p-tip">0:00</div>
+          </div>
+
+          <div class="controls">
+            <button class="ctl big" id="p-play" title="Play/Pause (Space)"></button>
+            <button class="ctl" id="p-rew" title="Back 10s (←)">
+              <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="8.3" y="16" font-size="7" font-weight="700" fill="#fff">10</text></svg>
+            </button>
+            <button class="ctl" id="p-fwd" title="Forward 10s (→)">
+              <svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="8.3" y="16" font-size="7" font-weight="700" fill="#fff">10</text></svg>
+            </button>
+            <button class="ctl" id="p-next" title="Next episode" hidden>
+              <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+
+            <div class="vol">
+              <button class="ctl" id="p-mute" title="Mute (M)"></button>
+              <input type="range" id="p-volume" min="0" max="1" step="0.02" value="1" />
+            </div>
+
+            <span class="time"><span id="p-cur">0:00</span> / <span id="p-dur">0:00</span></span>
+
+            <span class="spacer"></span>
+
+            <button class="ctl" id="p-cc" title="Subtitles (C)">
+              <svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-9 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z"/></svg>
+            </button>
+            <button class="ctl" id="p-settings" title="Quality">
+              <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+            </button>
+            <button class="ctl" id="p-fs" title="Fullscreen (F)">
+              <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="menu" id="p-menu"></div>
+
+      <button class="next-up" id="p-nextup">
+        <img id="p-nextup-img" alt="" />
+        <span><small>Up next</small><b id="p-nextup-title"></b></span>
+      </button>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

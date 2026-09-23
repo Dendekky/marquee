@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Marquee</title>
+    <!--
+      The webOS app is a thin launcher. It remembers where the Marquee server
+      lives, checks it is answering, and hands the whole screen to it. Keeping
+      the real UI on the server means the TV always runs the current version
+      without repackaging or reinstalling anything.
+    -->
+    <style>
+      html, body { height: 100%; margin: 0; background: #0b0c0f; color: #f1f2f4; font: 26px/1.5 system-ui, sans-serif; }
+      main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; text-align: center; }
+      h1 { margin: 0; font-size: 72px; letter-spacing: 3px; font-weight: 800; color: #e5a00d; }
+      p { margin: 0; color: #9aa1ab; }
+      form { display: flex; gap: 14px; align-items: center; }
+      input { font: inherit; font-size: 30px; width: 560px; padding: 14px 20px; border-radius: 10px; border: 2px solid #2a2e37; background: #15171c; color: #f1f2f4; }
+      input:focus, button:focus { outline: 4px solid #e5a00d; outline-offset: 2px; }
+      button { font: inherit; font-size: 28px; font-weight: 700; padding: 14px 34px; border-radius: 10px; border: 0; background: #f1f2f4; color: #000; }
+      .status { min-height: 40px; }
+      .err { color: #ff7b7b; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>MARQUEE</h1>
+      <p id="status" class="status">Connecting…</p>
+      <form id="form" hidden>
+        <input id="addr" type="text" spellcheck="false" autocomplete="off" />
+        <button type="submit">Connect</button>
+      </form>
+    </main>
+    <script>
+      var DEFAULT = 'http://192.168.86.51:8080'
+      var status = document.getElementById('status')
+      var form = document.getElementById('form')
+      var addr = document.getElementById('addr')
+
+      function saved() {
+        try { return localStorage.getItem('marquee.server') || DEFAULT } catch (e) { return DEFAULT }
+      }
+      function normalise(value) {
+        value = String(value || '').trim()
+        if (!value) return DEFAULT
+        if (!/^https?:\/\//i.test(value)) value = 'http://' + value
+        return value.replace(/\/+$/, '')
+      }
+      function showForm(message) {
+        active = null
+        status.textContent = message
+        status.className = 'status err'
+        form.hidden = false
+        addr.value = saved()
+        addr.focus()
+      }
+
+      // Probe before navigating: landing on a browser error page gives a TV
+      // viewer no way back and no idea what went wrong.
+      //
+      // The probe retries on its own for a while. When the TV relaunches the
+      // app after standby or a trip to the Home screen, its network stack can
+      // take a few seconds to come back, and a single failed attempt would
+      // strand the viewer on the address form for no reason.
+      var attempt = 0
+      var active = null
+      function connect(base) {
+        active = base
+        attempt = 0
+        status.className = 'status'
+        form.hidden = true
+        tryOnce(base)
+      }
+      function tryOnce(base) {
+        if (active !== base) return
+        attempt += 1
+        status.textContent = 'Connecting to ' + base + (attempt > 1 ? ' (attempt ' + attempt + ')' : '') + '…'
+        var ctrl = 'AbortController' in window ? new AbortController() : null
+        var timer = setTimeout(function () { if (ctrl) ctrl.abort() }, 4000)
+        fetch(base + '/api/status', ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+          .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json() })
+          .then(function () {
+            clearTimeout(timer)
+            try { localStorage.setItem('marquee.server', base) } catch (e) {}
+            go(base)
+          })
+          .catch(function () {
+            clearTimeout(timer)
+            if (active !== base) return
+            if (attempt < 12) setTimeout(function () { tryOnce(base) }, 2500)
+            else showForm('Could not reach Marquee at ' + base + '. Is the server running?')
+          })
+      }
+      // Hand over to the server's UI. If the page is somehow still here a few
+      // seconds later, insist.
+      function go(base) {
+        status.textContent = 'Loading…'
+        var target = base + '/'
+        window.location.replace(target)
+        setTimeout(function () { window.location.href = target }, 5000)
+      }
+
+      // Coming back to the foreground while still on this screen: probe again
+      // right away rather than waiting out the retry timer.
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && active && form.hidden) tryOnce(active)
+      })
+      document.addEventListener('webOSRelaunch', function () {
+        if (active && form.hidden) tryOnce(active)
+      })
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault()
+        connect(normalise(addr.value))
+      })
+
+      // webOS remote: Back (461) on this screen exits the app.
+      document.addEventListener('keydown', function (e) {
+        if (e.keyCode === 461 && typeof window.close === 'function') window.close()
+      })
+
+      connect(saved())
+    </script>
+  </body>
+</html>

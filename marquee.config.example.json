@@ -1,0 +1,8 @@
+{
+  "port": 8080,
+  "host": "0.0.0.0",
+  "libraries": [
+    { "name": "Movies", "path": "D:/Movies", "kind": "movies" }
+  ],
+  "tmdbApiKey": "your-tmdb-v3-api-key-here"
+}

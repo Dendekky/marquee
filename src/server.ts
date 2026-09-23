@@ -1,0 +1,293 @@
+import Fastify from 'fastify'
+import fastifyStatic from '@fastify/static'
+import { networkInterfaces } from 'node:os'
+import { join } from 'node:path'
+import { config } from './config.ts'
+import { db } from './db.ts'
+import { scan } from './scan/scanner.ts'
+import { enrich } from './meta/enrich.ts'
+import { catalog, listSources, meta, streams } from './sources/registry.ts'
+import { parseCaps, plan } from './stream/compat.ts'
+import { detectHwaccel, ffmpegAvailable } from './stream/detect.ts'
+import { serveFile } from './stream/direct.ts'
+import { serveTranscode } from './stream/transcode.ts'
+import { getSubtitleVtt } from './stream/subtitle.ts'
+import { getThumbnail } from './stream/thumb.ts'
+import { continueWatching } from './sources/continue.ts'
+import { registerDlna, startDlna } from './dlna/index.ts'
+import type { MediaType } from './sources/types.ts'
+
+const app = Fastify({ logger: { level: 'info' } })
+
+await app.register(fastifyStatic, {
+  root: join(import.meta.dirname, 'web'),
+  prefix: '/',
+})
+
+// UPnP control points POST SOAP as XML; the DLNA routes want it as a string.
+app.addContentTypeParser(
+  ['text/xml', 'application/xml', 'application/soap+xml'],
+  { parseAs: 'string' },
+  (_request, body, done) => done(null, body),
+)
+
+const mediaById = db.prepare(
+  'SELECT id, path, container, video_codec, audio_codec, probed FROM media WHERE id = ?',
+)
+
+interface MediaRow {
+  id: number
+  path: string
+  container: string | null
+  video_codec: string | null
+  audio_codec: string | null
+  probed: number
+}
+
+function asType(value: unknown): MediaType {
+  if (value === 'series') return 'series'
+  if (value === 'collection') return 'collection'
+  return 'movie'
+}
+
+// ---------------------------------------------------------------- catalog
+
+app.get('/api/sources', async () => listSources())
+
+app.get('/api/catalog', async (request) => {
+  const q = request.query as { type?: string; search?: string; limit?: string; offset?: string }
+  return catalog({
+    type: asType(q.type),
+    search: q.search?.trim() || undefined,
+    limit: q.limit ? Number(q.limit) : undefined,
+    offset: q.offset ? Number(q.offset) : undefined,
+  })
+})
+
+app.get('/api/meta/:type/:id', async (request, reply) => {
+  const { type, id } = request.params as { type: string; id: string }
+  const result = await meta(asType(type), decodeURIComponent(id))
+  if (!result) return reply.code(404).send({ error: 'Not found' })
+  return result
+})
+
+app.get('/api/streams/:type/:id', async (request) => {
+  const { type, id } = request.params as { type: string; id: string }
+  const { caps } = request.query as { caps?: string }
+  return streams(asType(type), decodeURIComponent(id), { caps })
+})
+
+// ---------------------------------------------------------------- playback
+
+app.get('/api/stream/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const row = mediaById.get(Number(mediaId)) as MediaRow | undefined
+  if (!row) return reply.code(404).send({ error: 'Unknown media' })
+  return serveFile(row.path, request, reply)
+})
+
+app.get('/api/transcode/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const row = mediaById.get(Number(mediaId)) as MediaRow | undefined
+  if (!row) return reply.code(404).send({ error: 'Unknown media' })
+
+  const { caps } = request.query as { caps?: string }
+  const p = plan(row, parseCaps(caps))
+  if (p.mode === 'direct') return serveFile(row.path, request, reply)
+  return serveTranscode(row.path, p, request, reply, row.video_codec)
+})
+
+// ---------------------------------------------------------- subs and art
+
+app.get('/api/subtitle/:id', async (request, reply) => {
+  const { id } = request.params as { id: string }
+  const vtt = await getSubtitleVtt(Number(id))
+  if (!vtt) return reply.code(404).send({ error: 'Subtitle unavailable' })
+
+  return reply
+    .header('Content-Type', 'text/vtt; charset=utf-8')
+    .header('Cache-Control', 'public, max-age=86400')
+    .send(vtt)
+})
+
+const writeSubtitleSync = db.prepare('UPDATE subtitle SET offset_ms = ?, rate = ? WHERE id = ?')
+
+/**
+ * Persist a timing correction for one subtitle. Bounds are generous but real:
+ * a rate outside 0.5-2 is never a frame-rate mismatch, and an offset over an
+ * hour is a wrong file, not a sync problem.
+ */
+app.post('/api/subtitle/:id/sync', async (request, reply) => {
+  const { id } = request.params as { id: string }
+  const body = (request.body ?? {}) as { offset?: number; rate?: number }
+  const offset = Number(body.offset ?? 0)
+  const rate = Number(body.rate ?? 1)
+
+  if (!Number.isFinite(offset) || Math.abs(offset) > 3600) {
+    return reply.code(400).send({ error: 'offset must be seconds within ±3600' })
+  }
+  if (!Number.isFinite(rate) || rate < 0.5 || rate > 2) {
+    return reply.code(400).send({ error: 'rate must be between 0.5 and 2' })
+  }
+
+  const result = writeSubtitleSync.run(Math.round(offset * 1000), rate, Number(id))
+  if (!result.changes) return reply.code(404).send({ error: 'Unknown subtitle' })
+  return { ok: true, offset, rate }
+})
+
+app.get('/api/thumb/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const image = await getThumbnail(Number(mediaId))
+  if (!image) return reply.code(404).send({ error: 'No thumbnail' })
+
+  return reply
+    .header('Content-Type', 'image/jpeg')
+    .header('Cache-Control', 'public, max-age=604800')
+    .send(image)
+})
+
+// ---------------------------------------------------------------- progress
+
+const readProgress = db.prepare('SELECT position, watched FROM progress WHERE media_id = ?')
+const writeProgress = db.prepare(`
+  INSERT INTO progress (media_id, position, watched, updated_at)
+  VALUES (?, ?, ?, ?)
+  ON CONFLICT(media_id) DO UPDATE SET
+    position = excluded.position, watched = excluded.watched, updated_at = excluded.updated_at
+`)
+
+app.get('/api/progress/:mediaId', async (request) => {
+  const { mediaId } = request.params as { mediaId: string }
+  return readProgress.get(Number(mediaId)) ?? { position: 0, watched: 0 }
+})
+
+app.post('/api/progress/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const body = request.body as { position?: number; watched?: boolean }
+  const id = Number(mediaId)
+  if (!mediaById.get(id)) return reply.code(404).send({ error: 'Unknown media' })
+
+  writeProgress.run(id, Number(body.position ?? 0), body.watched ? 1 : 0, Date.now())
+  return { ok: true }
+})
+
+/**
+ * Partially watched items, most recent first. Each carries enough to reopen
+ * the exact file at the exact position without a second round trip.
+ */
+app.get('/api/continue', async () => continueWatching())
+
+// ---------------------------------------------------------------- scanning
+
+let scanning = false
+
+app.post('/api/scan', async (request) => {
+  if (scanning) return { scanning: true, message: 'Scan already in progress' }
+  scanning = true
+  try {
+    const q = request.query as { metadata?: string; reprobe?: string }
+    const stats = await scan({ reprobe: q.reprobe === 'true' })
+    app.log.info(stats, 'scan complete')
+
+    // Metadata is fetched after indexing so the library is browsable at once.
+    if (q.metadata === 'false') return stats
+
+    const metadata = await enrich()
+    app.log.info(metadata, 'metadata complete')
+    return { ...stats, metadata }
+  } finally {
+    scanning = false
+  }
+})
+
+/** Re-run metadata lookup alone, without touching the file index. */
+app.post('/api/metadata', async (request) => {
+  const q = request.query as { force?: string }
+  const stats = await enrich({ force: q.force === 'true' })
+  app.log.info(stats, 'metadata complete')
+  return stats
+})
+
+/**
+ * Identify the client. Exists to learn what browser engine a TV runs, which
+ * decides whether the web UI can be packaged as a TV app or needs a
+ * compatibility build. Logged as well as returned, so a device with no
+ * readable screen still reports in.
+ */
+app.get('/whoami', async (request, reply) => {
+  const info = {
+    ip: request.ip,
+    userAgent: request.headers['user-agent'] ?? null,
+    acceptLanguage: request.headers['accept-language'] ?? null,
+  }
+  request.log.info(info, 'whoami')
+  return reply
+    .type('text/html; charset=utf-8')
+    .send(`<!doctype html><meta name="viewport" content="width=device-width"><body style="background:#111;color:#eee;font:22px/1.5 sans-serif;padding:40px">
+<h1 style="color:#e5a00d">Marquee sees you</h1><p>${info.ip}</p><p style="font-size:16px;word-break:break-all">${String(info.userAgent ?? 'no user agent')}</p></body>`)
+})
+
+app.get('/api/status', async () => ({
+  libraries: config.libraries.map((l) => ({ name: l.name, path: l.path, kind: l.kind })),
+  hwaccel: config.hwaccel,
+  counts: db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM media WHERE kind = 'movie'   AND missing = 0) AS movies,
+         (SELECT COUNT(DISTINCT series_title) FROM media WHERE kind = 'episode' AND missing = 0) AS series,
+         (SELECT COUNT(*) FROM media WHERE kind = 'episode' AND missing = 0) AS episodes,
+         (SELECT COUNT(*) FROM media WHERE missing = 1) AS missing`,
+    )
+    .get(),
+}))
+
+// ---------------------------------------------------------------- startup
+
+function localAddresses(port: number): string[] {
+  const urls: string[] = []
+  for (const iface of Object.values(networkInterfaces())) {
+    for (const net of iface ?? []) {
+      if (net.family === 'IPv4' && !net.internal) urls.push(`http://${net.address}:${port}`)
+    }
+  }
+  return urls
+}
+
+async function start(): Promise<void> {
+  if (await ffmpegAvailable()) {
+    config.hwaccel = await detectHwaccel()
+    app.log.info(`ffmpeg ready, hardware encoder: ${config.hwaccel}`)
+  } else {
+    config.hwaccel = 'none'
+    app.log.warn('ffmpeg not found - transcoding and remuxing are unavailable')
+  }
+
+  if (config.libraries.length === 0) {
+    app.log.warn('No libraries configured. Add them to marquee.config.json, then POST /api/scan')
+  }
+
+  // DLNA routes must exist before listening; advertising must wait until after.
+  registerDlna(app)
+
+  await app.listen({ port: config.port, host: config.host })
+
+  for (const url of localAddresses(config.port)) {
+    app.log.info(`Reachable on your network at ${url}`)
+  }
+
+  const ssdp = startDlna(app)
+
+  // A clean stop sends SSDP byebye so TVs drop the entry at once.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, async () => {
+      await ssdp?.stop()
+      await app.close()
+      process.exit(0)
+    })
+  }
+}
+
+start().catch((err) => {
+  app.log.error(err)
+  process.exit(1)
+})

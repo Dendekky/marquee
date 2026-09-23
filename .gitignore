@@ -1,0 +1,10 @@
+node_modules/
+data/
+testmedia/
+*.log
+
+# Holds the TMDb API key. Copy marquee.config.example.json to start.
+marquee.config.json
+
+# webOS packages
+dist/

@@ -1,0 +1,475 @@
+import { db } from '../db.ts'
+import { cleanFolderName } from '../scan/parse.ts'
+import { describeQuality, parseCaps, plan, type Capabilities } from '../stream/compat.ts'
+import type {
+  CatalogRequest,
+  MediaType,
+  Meta,
+  MetaPreview,
+  Source,
+  Stream,
+  StreamOptions,
+  SubtitleTrack,
+  Video,
+} from './types.ts'
+
+export const SOURCE_ID = 'local'
+
+/**
+ * Id scheme. Ids address *works*, not files -- a work may be backed by several
+ * files (a 1080p rip and a 360p re-encode of the same episode). Resolving a
+ * work to its files is the job of streams().
+ *
+ *   local:movie:<title_key>
+ *   local:series:<series title>
+ *   local:episode:<episode key>
+ *   local:collection:<folder>
+ */
+export const ids = {
+  movie: (key: string) => `${SOURCE_ID}:movie:${encodeURIComponent(key)}`,
+  series: (title: string) => `${SOURCE_ID}:series:${encodeURIComponent(title)}`,
+  episode: (key: string) => `${SOURCE_ID}:episode:${encodeURIComponent(key)}`,
+  collection: (folder: string) => `${SOURCE_ID}:collection:${encodeURIComponent(folder)}`,
+
+  parse(id: string): { kind: string; value: string } | null {
+    const m = id.match(/^local:(movie|series|episode|collection):(.+)$/)
+    return m ? { kind: m[1], value: decodeURIComponent(m[2]) } : null
+  },
+}
+
+interface MediaRow {
+  id: number
+  path: string
+  title: string
+  year: number | null
+  series_title: string | null
+  season: number | null
+  episode: number | null
+  title_key: string
+  folder: string | null
+  size: number
+  container: string | null
+  duration: number | null
+  width: number | null
+  height: number | null
+  video_codec: string | null
+  audio_codec: string | null
+  probed: number
+}
+
+const COLS = `id, path, title, year, series_title, season, episode, title_key, folder,
+              size, container, duration, width, height, video_codec, audio_codec, probed`
+
+function rows(sql: string, ...params: unknown[]): MediaRow[] {
+  return db.prepare(sql).all(...(params as never[])) as unknown as MediaRow[]
+}
+
+/** Rough resolution tier. Ranking within a tier is done on bitrate. */
+function tier(row: MediaRow): number {
+  const h = row.height ?? 0
+  if (h >= 2000) return 4 // 4K
+  if (h >= 1000) return 3 // 1080p
+  if (h >= 700) return 2 // 720p
+  if (h > 0) return 1 // SD
+  return 0 // unknown
+}
+
+/** Bits per second, the honest quality signal. Zero when duration is unknown. */
+function bitrate(row: MediaRow): number {
+  return row.duration && row.duration > 0 ? (row.size * 8) / row.duration : 0
+}
+
+/**
+ * Best file first.
+ *
+ * Resolution tier leads, but only as a tier: comparing raw height would rank a
+ * 1080p 800MB re-encode above a 720p BluRay remux, when the remux is visibly
+ * better. Within a tier, bitrate decides -- it reflects how much detail
+ * actually survived encoding, which neither resolution nor file size alone does.
+ *
+ * Size is the last resort, for files whose duration never probed.
+ */
+function byQuality(a: MediaRow, b: MediaRow): number {
+  return tier(b) - tier(a) || bitrate(b) - bitrate(a) || b.size - a.size
+}
+
+/** The title portion of a title_key, with any ":year" suffix removed. */
+function keyBase(key: string): string {
+  const colon = key.lastIndexOf(':')
+  return colon === -1 ? key : key.slice(0, colon)
+}
+
+/**
+ * Collapse files into works.
+ *
+ * Beyond exact key matches, this reconciles entries whose year could not be
+ * parsed: "Apocalypse.Now.Redux.DVDRIP.mp4" and "Apocalypse Now Redux (1979)"
+ * produce different keys but are one film. A year-less group is folded into a
+ * year-bearing one only when exactly one candidate exists, so genuine remakes
+ * sharing a title stay apart.
+ */
+function groupMovies(all: MediaRow[]): Map<string, MediaRow[]> {
+  const exact = new Map<string, MediaRow[]>()
+  for (const row of all) {
+    const list = exact.get(row.title_key)
+    if (list) list.push(row)
+    else exact.set(row.title_key, [row])
+  }
+
+  const byBase = new Map<string, string[]>()
+  for (const key of exact.keys()) {
+    const base = keyBase(key)
+    const list = byBase.get(base)
+    if (list) list.push(key)
+    else byBase.set(base, [key])
+  }
+
+  for (const [base, keys] of byBase) {
+    if (keys.length < 2) continue
+    const dated = keys.filter((k) => k !== base)
+    if (dated.length !== 1 || !keys.includes(base)) continue
+
+    // Exactly one dated variant and one undated: fold the undated into it.
+    const target = exact.get(dated[0])!
+    target.push(...exact.get(base)!)
+    exact.delete(base)
+  }
+
+  return exact
+}
+
+interface MetadataRow {
+  key: string
+  tmdb_id: number | null
+  name: string | null
+  year: number | null
+  overview: string | null
+  poster: string | null
+  backdrop: string | null
+  rating: number | null
+  genres: string | null
+}
+
+/** All metadata in one query, to avoid a lookup per card. */
+function metadataMap(): Map<string, MetadataRow> {
+  const all = db
+    .prepare('SELECT key, tmdb_id, name, year, overview, poster, backdrop, rating, genres FROM metadata WHERE miss = 0')
+    .all() as unknown as MetadataRow[]
+  return new Map(all.map((m) => [m.key, m]))
+}
+
+const oneMetadata = db.prepare(
+  'SELECT key, tmdb_id, name, year, overview, poster, backdrop, rating, genres FROM metadata WHERE key = ? AND miss = 0',
+)
+
+function moviePreview(group: MediaRow[], meta?: MetadataRow): MetaPreview {
+  const best = [...group].sort(byQuality)[0]
+  const versions = group.length > 1 ? `${group.length} versions` : undefined
+
+  return {
+    id: ids.movie(best.title_key),
+    type: 'movie',
+    // A real poster when one was matched; otherwise a still from the file.
+    poster: meta?.poster ?? `/api/thumb/${best.id}`,
+    name: meta?.name ?? best.title,
+    year: meta?.year ?? group.find((r) => r.year)?.year ?? undefined,
+    description: versions,
+  }
+}
+
+// Regular tracks before forced ones, English first among them, then by name.
+const selectSubtitles = db.prepare(
+  `SELECT id, lang, label, forced, offset_ms, rate FROM subtitle
+   WHERE media_id = ?
+   ORDER BY forced, CASE WHEN lang = 'en' THEN 0 ELSE 1 END, label, id`,
+)
+
+function subtitlesFor(mediaId: number): SubtitleTrack[] {
+  const found = selectSubtitles.all(mediaId) as unknown as {
+    id: number
+    lang: string | null
+    label: string
+    forced: number
+    offset_ms: number
+    rate: number
+  }[]
+
+  // Two files can still legitimately describe themselves identically; a
+  // numbered suffix keeps every menu entry distinguishable.
+  const seen = new Map<string, number>()
+
+  return found.map((s) => {
+    const n = (seen.get(s.label) ?? 0) + 1
+    seen.set(s.label, n)
+    return {
+      id: s.id,
+      label: n > 1 ? `${s.label} (${n})` : s.label,
+      lang: s.lang ?? undefined,
+      // The correction is part of the URL so that a changed sync setting is a
+      // new resource to the browser cache rather than a stale hit.
+      url: `/api/subtitle/${s.id}?s=${s.offset_ms}_${s.rate}`,
+      forced: Boolean(s.forced),
+      offset: s.offset_ms / 1000,
+      rate: s.rate,
+    }
+  })
+}
+
+function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
+  const p = plan(row, caps)
+  const quality = describeQuality(row)
+  const prefix =
+    p.mode === 'direct' ? 'Direct Play'
+    : p.mode === 'remux' ? 'Remux'
+    : p.video === 'copy' ? 'Transcode (audio)'
+    : 'Transcode'
+
+  // The client's capabilities travel with the URL so the transcode route
+  // reaches the same per-stream decision this label was made from.
+  const capsQuery = rawCaps ? `?caps=${encodeURIComponent(rawCaps)}` : ''
+
+  return {
+    sourceId: SOURCE_ID,
+    title: quality ? `${quality} · ${prefix}` : prefix,
+    url: p.mode === 'direct' ? `/api/stream/${row.id}` : `/api/transcode/${row.id}${capsQuery}`,
+    priority: 100 + (row.height ?? 0) / 100,
+    seekable: p.mode === 'direct',
+    subtitles: subtitlesFor(row.id),
+    duration: row.duration ?? undefined,
+    mediaId: row.id,
+  }
+}
+
+export const localSource: Source = {
+  id: SOURCE_ID,
+  name: 'Local Library',
+  types: ['movie', 'series', 'collection'],
+
+  async catalog(req: CatalogRequest): Promise<MetaPreview[]> {
+    const limit = req.limit ?? 500
+    const offset = req.offset ?? 0
+    const like = req.search ? `%${req.search}%` : null
+
+    if (req.type === 'series') {
+      // Grouping on the TMDb name rather than the folder-derived one is what
+      // collapses "Boku No Hero Academia" and "My Hero Academia" into a single
+      // show: both resolve to the same title upstream. Without a match the
+      // parsed name is used, so this degrades to the old behaviour offline.
+      const series = db
+        .prepare(
+          `SELECT COALESCE(md.name, m.series_title) AS display,
+                  COUNT(DISTINCT m.title_key) AS episodes,
+                  MAX(md.poster)   AS poster,
+                  MAX(md.overview) AS overview,
+                  MAX(md.year)     AS year,
+                  MIN(m.id)        AS first_id
+           FROM media m
+           LEFT JOIN metadata md ON md.key = 'series:' || m.series_title AND md.miss = 0
+           WHERE m.kind = 'episode' AND m.missing = 0 AND m.series_title IS NOT NULL
+             AND (? IS NULL OR COALESCE(md.name, m.series_title) LIKE ?)
+           GROUP BY display COLLATE NOCASE
+           ORDER BY display COLLATE NOCASE
+           LIMIT ? OFFSET ?`,
+        )
+        .all(like, like, limit, offset) as unknown as {
+        display: string
+        episodes: number
+        poster: string | null
+        overview: string | null
+        year: number | null
+        first_id: number
+      }[]
+
+      return series.map((s) => ({
+        id: ids.series(s.display),
+        type: 'series' as const,
+        name: s.display,
+        year: s.year ?? undefined,
+        poster: s.poster ?? `/api/thumb/${s.first_id}`,
+        description: `${s.episodes} episode${s.episodes === 1 ? '' : 's'}`,
+      }))
+    }
+
+    // Movies, with box-set folders promoted to collections.
+    const all = rows(
+      `SELECT ${COLS} FROM media
+       WHERE kind = 'movie' AND missing = 0 AND (? IS NULL OR title LIKE ?)`,
+      like,
+      like,
+    )
+
+    const groups = groupMovies(all)
+    const meta = metadataMap()
+
+    // A folder holding more than one distinct film is a box set. Folders are
+    // keyed by their cleaned display name, so a franchise split across several
+    // directories ("Friday.The.13th.1-4", "Friday.The.13th.Collection")
+    // presents as one collection rather than two identically-named ones.
+    const folderWorks = new Map<string, Set<string>>()
+    for (const [key, group] of groups) {
+      const folder = group[0].folder
+      if (!folder) continue
+      const name = cleanFolderName(folder)
+      const set = folderWorks.get(name) ?? new Set<string>()
+      set.add(key)
+      folderWorks.set(name, set)
+    }
+
+    const previews: MetaPreview[] = []
+    const consumed = new Set<string>()
+
+    for (const [name, keys] of folderWorks) {
+      if (keys.size < 2) continue
+      for (const key of keys) consumed.add(key)
+
+      const members = [...keys].flatMap((k) => groups.get(k) ?? [])
+      const best = [...members].sort(byQuality)[0]
+      previews.push({
+        id: ids.collection(name),
+        type: 'collection',
+        name,
+        poster: `/api/thumb/${best.id}`,
+        description: `${keys.size} films`,
+      })
+    }
+
+    for (const [key, group] of groups) {
+      if (consumed.has(key)) continue
+      previews.push(moviePreview(group, meta.get(key)))
+    }
+
+    return previews
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(offset, offset + limit)
+  },
+
+  async meta(type: MediaType, id: string): Promise<Meta | null> {
+    const parsed = ids.parse(id)
+    if (!parsed) return null
+
+    if (parsed.kind === 'movie') {
+      const group = rows(
+        `SELECT ${COLS} FROM media WHERE title_key = ? AND kind = 'movie' AND missing = 0`,
+        parsed.value,
+      )
+      if (group.length === 0) return null
+      const best = [...group].sort(byQuality)[0]
+      const md = oneMetadata.get(parsed.value) as unknown as MetadataRow | undefined
+
+      return {
+        ...moviePreview(group, md),
+        runtime: best.duration ?? undefined,
+        description: md?.overview ?? undefined,
+        background: md?.backdrop ?? undefined,
+        genres: md?.genres ? md.genres.split(', ') : undefined,
+      }
+    }
+
+    if (parsed.kind === 'collection') {
+      // The id is a display name, which no SQL predicate can reproduce, so the
+      // folders are resolved in code and then queried by exact match.
+      const folders = (
+        db
+          .prepare(
+            `SELECT DISTINCT folder FROM media
+             WHERE kind = 'movie' AND missing = 0 AND folder IS NOT NULL`,
+          )
+          .all() as unknown as { folder: string }[]
+      )
+        .map((r) => r.folder)
+        .filter((f) => cleanFolderName(f) === parsed.value)
+
+      if (folders.length === 0) return null
+
+      const placeholders = folders.map(() => '?').join(',')
+      const members = rows(
+        `SELECT ${COLS} FROM media
+         WHERE folder IN (${placeholders}) AND kind = 'movie' AND missing = 0`,
+        ...folders,
+      )
+      if (members.length === 0) return null
+
+      const grouped = groupMovies(members)
+      const collectionMeta = metadataMap()
+      const items = [...grouped.values()]
+        .map((g) => moviePreview(g, collectionMeta.get(g[0].title_key)))
+        .sort((a, b) => (a.year ?? 0) - (b.year ?? 0) || a.name.localeCompare(b.name))
+
+      return {
+        id,
+        type: 'collection',
+        name: parsed.value,
+        description: `${items.length} films`,
+        poster: items[0]?.poster,
+        items,
+      }
+    }
+
+    if (parsed.kind === 'series') {
+      // The id is a display name, which may cover several parsed series titles
+      // once TMDb has reconciled them ("Boku No Hero Academia" and
+      // "My Hero Academia" are one show), so episodes come from all of them.
+      const episodes = rows(
+        `SELECT ${COLS} FROM media m
+         WHERE m.kind = 'episode' AND m.missing = 0
+           AND COALESCE(
+                 (SELECT md.name FROM metadata md
+                   WHERE md.key = 'series:' || m.series_title AND md.miss = 0),
+                 m.series_title
+               ) = ?
+         ORDER BY season, episode`,
+        parsed.value,
+      )
+      if (episodes.length === 0) return null
+
+      const seriesMeta = db
+        .prepare(
+          `SELECT md.overview, md.poster, md.backdrop, md.year, md.genres
+           FROM metadata md WHERE md.miss = 0 AND md.name = ? AND md.kind = 'tv' LIMIT 1`,
+        )
+        .get(parsed.value) as unknown as MetadataRow | undefined
+
+      // One entry per episode, however many files back it.
+      const seen = new Map<string, MediaRow>()
+      for (const row of episodes) {
+        const existing = seen.get(row.title_key)
+        if (!existing || byQuality(row, existing) < 0) seen.set(row.title_key, row)
+      }
+
+      const videos: Video[] = [...seen.values()]
+        .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
+        .map((r) => ({
+          id: ids.episode(r.title_key),
+          title: r.title,
+          season: r.season ?? 0,
+          episode: r.episode ?? 0,
+        }))
+
+      return {
+        id,
+        type: 'series',
+        name: parsed.value,
+        description: seriesMeta?.overview ?? `${videos.length} episodes`,
+        poster: seriesMeta?.poster ?? `/api/thumb/${[...seen.values()][0].id}`,
+        background: seriesMeta?.backdrop ?? undefined,
+        year: seriesMeta?.year ?? undefined,
+        genres: seriesMeta?.genres ? seriesMeta.genres.split(', ') : undefined,
+        videos,
+      }
+    }
+
+    return null
+  },
+
+  async streams(_type: MediaType, id: string, options: StreamOptions = {}): Promise<Stream[]> {
+    const parsed = ids.parse(id)
+    if (!parsed || parsed.kind === 'collection' || parsed.kind === 'series') return []
+
+    const found = rows(
+      `SELECT ${COLS} FROM media WHERE title_key = ? AND missing = 0`,
+      parsed.value,
+    )
+    const caps = parseCaps(options.caps)
+    return found.sort(byQuality).map((row) => toStream(row, caps, options.caps))
+  },
+}

@@ -1,0 +1,16 @@
+{
+  "id": "com.marquee.tv",
+  "version": "0.1.1",
+  "vendor": "Marquee",
+  "type": "web",
+  "main": "index.html",
+  "title": "Marquee",
+  "appDescription": "Your media library, on the big screen",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#e5a00d",
+  "bgColor": "#0b0c0f",
+  "resolution": "1920x1080",
+  "supportTouchMode": "none",
+  "requiredACG": []
+}
