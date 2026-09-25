@@ -643,6 +643,8 @@ class Player {
 
   selectTrack(index) {
     const tracks = this.video.textTracks
+    // A remembered choice from another film may point past what this one has.
+    if (index >= (this.stream.subtitles?.length ?? 0)) index = -1
     for (let i = 0; i < tracks.length; i++) tracks[i].mode = i === index ? 'showing' : 'disabled'
     try { localStorage.setItem('marquee.cc', index < 0 ? 'off' : String(index)) } catch {}
 
@@ -955,6 +957,9 @@ class Player {
     clearTimeout(this.idleTimer)
     if (!this.video.paused) {
       this.idleTimer = setTimeout(() => {
+        // An open menu is being read or navigated; hiding it under the
+        // viewer and stealing its focus would be hostile. Check again later.
+        if ($('p-menu').classList.contains('open')) { this.wake(); return }
         this.root.classList.add('idle')
         if (this.root.contains(document.activeElement)) this.root.focus()
       }, 3000)
@@ -1023,6 +1028,10 @@ class Player {
     // Close the menu when clicking elsewhere in the player.
     this.root.addEventListener('click', (e) => {
       const menu = $('p-menu')
+      // A button that re-rendered the menu in its own click handler is no
+      // longer in the document by the time the event reaches here; that is
+      // not a click outside.
+      if (!document.contains(e.target)) return
       if (!menu.contains(e.target) && !e.target.closest('#p-cc, #p-settings')) menu.classList.remove('open')
     })
 
