@@ -2,6 +2,7 @@ import { db } from '../db.ts'
 import { config } from '../config.ts'
 import { catalog, meta, streams } from '../sources/registry.ts'
 import { continueWatching } from '../sources/continue.ts'
+import { recentArrivals } from '../sources/recent.ts'
 import { decideMode } from '../stream/compat.ts'
 import { mimeFor } from '../stream/direct.ts'
 import type { MetaPreview, Stream } from '../sources/types.ts'
@@ -44,6 +45,7 @@ const wrap = (inner: string) => `<DIDL-Lite ${DIDL_NS}>${inner}</DIDL-Lite>`
 
 const TOP: { id: string; title: string }[] = [
   { id: 'continue', title: 'Continue Watching' },
+  { id: 'recent', title: 'New Arrivals' },
   { id: 'movies', title: 'Movies' },
   { id: 'series', title: 'TV Shows' },
   { id: 'collections', title: 'Collections' },
@@ -190,6 +192,7 @@ async function children(objectId: string, base: string): Promise<Listing | null>
     const [movies, series] = await Promise.all([catalog({ type: 'movie' }), catalog({ type: 'series' })])
     const counts: Record<string, number> = {
       continue: continueWatching().length,
+      recent: recentArrivals().length,
       movies: movies.filter((m) => m.type === 'movie').length,
       series: series.length,
       collections: movies.filter((m) => m.type === 'collection').length,
@@ -212,6 +215,24 @@ async function children(objectId: string, base: string): Promise<Listing | null>
             const ordered = preferred ? [preferred, ...list.filter((x) => x !== preferred)] : list
             const title = e.subtitle ? `${e.name} — ${e.subtitle}` : e.name
             return item(itemId('continue', e.type, e.id), 'continue', title, { art: e.poster, list: ordered, base })
+          }),
+        ),
+    }
+  }
+
+  if (objectId === 'recent') {
+    const entries = recentArrivals()
+    return {
+      total: entries.length,
+      page: async (s, c) =>
+        Promise.all(
+          slice(entries, s, c).map(async (e) => {
+            if (e.type === 'series') {
+              const label = e.episodes && e.episodes > 1 ? `${e.name} — ${e.episodes} new episodes` : e.name
+              return container(`s:${e.id}`, 'recent', label, { art: e.poster, base })
+            }
+            const list = await streams('movie', e.id)
+            return item(itemId('recent', 'movie', e.id), 'recent', e.name, { art: e.poster, list, base })
           }),
         ),
     }

@@ -135,7 +135,8 @@
          focus scrolling, and hover scaling has no pointer to react to. */
       body.tv .rail { scroll-snap-type: none; }
       body.tv .card:hover { transform: none; }
-      .rail .card { flex: 0 0 170px; scroll-snap-align: start; }
+      /* min-width: 0 lets the nowrap title ellipsise instead of widening the card. */
+      .rail .card { flex: 0 0 170px; min-width: 0; scroll-snap-align: start; }
       .rail .card.wide { flex-basis: 300px; }
 
       .grid {

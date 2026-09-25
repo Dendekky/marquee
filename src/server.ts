@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { config } from './config.ts'
 import { db } from './db.ts'
 import { scan } from './scan/scanner.ts'
+import { watchLibraries } from './scan/watch.ts'
 import { enrich } from './meta/enrich.ts'
 import { catalog, listSources, meta, streams } from './sources/registry.ts'
 import { parseCaps, plan } from './stream/compat.ts'
@@ -14,6 +15,7 @@ import { serveTranscode } from './stream/transcode.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching } from './sources/continue.ts'
+import { recentArrivals } from './sources/recent.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
 import type { MediaType } from './sources/types.ts'
 
@@ -181,28 +183,45 @@ app.post('/api/progress/:mediaId', async (request, reply) => {
  * the exact file at the exact position without a second round trip.
  */
 app.get('/api/continue', async () => continueWatching())
+app.get('/api/recent', async (request) => {
+  const { limit } = request.query as { limit?: string }
+  const n = Number(limit)
+  return recentArrivals(Number.isFinite(n) && n > 0 ? Math.min(n, 100) : 24)
+})
 
 // ---------------------------------------------------------------- scanning
 
 let scanning = false
+let rescanQueued = false
 
-app.post('/api/scan', async (request) => {
-  if (scanning) return { scanning: true, message: 'Scan already in progress' }
+/**
+ * Index the libraries, then fetch metadata for anything new. Only one scan
+ * runs at a time; a request that arrives mid-scan queues exactly one more, so
+ * a burst of file changes ends in a single catch-up pass rather than a pile.
+ */
+async function runScan(opts: { reprobe?: boolean; metadata?: boolean; reason: string }) {
+  if (scanning) { rescanQueued = true; return { scanning: true, message: 'Scan already in progress' } }
   scanning = true
   try {
-    const q = request.query as { metadata?: string; reprobe?: string }
-    const stats = await scan({ reprobe: q.reprobe === 'true' })
-    app.log.info(stats, 'scan complete')
-
-    // Metadata is fetched after indexing so the library is browsable at once.
-    if (q.metadata === 'false') return stats
-
-    const metadata = await enrich()
-    app.log.info(metadata, 'metadata complete')
-    return { ...stats, metadata }
+    do {
+      rescanQueued = false
+      const stats = await scan({ reprobe: opts.reprobe })
+      app.log.info({ ...stats, reason: opts.reason }, 'scan complete')
+      // Metadata is fetched after indexing so the library is browsable at once.
+      if (opts.metadata === false) return stats
+      const metadata = await enrich()
+      app.log.info(metadata, 'metadata complete')
+      if (!rescanQueued) return { ...stats, metadata }
+      opts = { reason: 'queued during scan' }
+    } while (true)
   } finally {
     scanning = false
   }
+}
+
+app.post('/api/scan', async (request) => {
+  const q = request.query as { metadata?: string; reprobe?: string }
+  return runScan({ reprobe: q.reprobe === 'true', metadata: q.metadata !== 'false', reason: 'request' })
 })
 
 /** Re-run metadata lookup alone, without touching the file index. */
@@ -275,6 +294,13 @@ async function start(): Promise<void> {
   registerDlna(app)
 
   await app.listen({ port: config.port, host: config.host })
+
+  // Keep the index current: watch the library roots, scan periodically, and
+  // make one pass now to pick up whatever changed while the server was down.
+  if (config.libraries.length > 0) {
+    watchLibraries((reason) => { void runScan({ reason }).catch((err) => app.log.error(err, 'scan failed')) })
+    setTimeout(() => { void runScan({ reason: 'startup' }).catch((err) => app.log.error(err, 'scan failed')) }, 5_000)
+  }
 
   for (const url of localAddresses(config.port)) {
     app.log.info(`Reachable on your network at ${url}`)

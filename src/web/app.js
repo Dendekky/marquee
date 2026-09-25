@@ -119,6 +119,17 @@ function card(item, { wide = false, progress = null } = {}) {
   return el
 }
 
+/** "Today", "Yesterday", "3 days ago", then a short date. */
+function fmtArrived(ms) {
+  const days = Math.floor((Date.now() - ms) / 86_400_000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 14) return `${days} days ago`
+  const d = new Date(ms)
+  const sameYear = d.getFullYear() === new Date().getFullYear()
+  return d.toLocaleDateString(undefined, sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
 function rail(title, items, opts) {
   if (items.length === 0) return null
   const row = document.createElement('section')
@@ -133,10 +144,11 @@ function rail(title, items, opts) {
 const view = $('view')
 
 async function home() {
-  const [movies, series, cont] = await Promise.all([
+  const [movies, series, cont, recent] = await Promise.all([
     api('/api/catalog?type=movie'),
     api('/api/catalog?type=series'),
     api('/api/continue').catch(() => []),
+    api('/api/recent').catch(() => []),
   ])
 
   const films = movies.filter((m) => m.type === 'movie')
@@ -193,8 +205,19 @@ async function home() {
     view.append(contRail)
   }
 
+  // New arrivals: one card per work, captioned with when it landed on the
+  // drive and, for a show, how many episodes came together.
+  const arrivals = recent.map((r) => {
+    const when = fmtArrived(r.arrived)
+    const what = r.type === 'series'
+      ? `${r.episodes > 1 ? `${r.episodes} episodes` : 'New episode'}${r.season ? ` · S${r.season}` : ''}`
+      : r.year
+    return { ...r, subtitle: [what, when].filter(Boolean).join(' · ') }
+  })
+
   const shuffled = [...films].sort(() => Math.random() - 0.5)
   for (const row of [
+    rail('New Arrivals', arrivals),
     rail('Movies', shuffled.slice(0, 24)),
     rail('TV Shows', series.slice(0, 24)),
     rail('Collections', collections),

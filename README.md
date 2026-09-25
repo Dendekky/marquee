@@ -32,7 +32,8 @@ a TV or phone should use.
 }
 ```
 
-Press **Scan** in the UI (or `POST /api/scan`) after changing libraries.
+New files are picked up automatically (the library roots are watched);
+`POST /api/scan` forces a pass, for instance after editing the library list.
 
 ### External drives
 
@@ -116,6 +117,7 @@ which says nothing about whether the driver works.
 | `GET /api/transcode/:mediaId?t=` | ffmpeg pipe; `t` seeks in seconds |
 | `GET \| POST /api/progress/:mediaId` | Resume position |
 | `GET /api/continue` | Partially watched items, newest first |
+| `GET /api/recent?limit=` | New arrivals: latest works by file time, one card per film or show |
 | `GET /api/subtitle/:id` | WebVTT, with any saved timing correction applied |
 | `POST /api/subtitle/:id/sync` | Save `{ offset, rate }` for a subtitle |
 | `GET /api/thumb/:mediaId` | Still frame, generated and cached on first request |
@@ -175,6 +177,25 @@ Grouping happens in three passes, each safe only because of what precedes it:
    year-less entries fold into a year-bearing twin when unambiguous, and a
    folder holding several distinct films becomes a **collection**.
 
+### New arrivals
+
+The home screen's **New Arrivals** row (`src/sources/recent.ts`) ranks works
+by when they entered the library — the moment the scanner first saw the file.
+The initial import is the exception: one first scan discovers an existing
+library all at once and would call everything new, so for those files the
+modification time stands in. (A file *moved* in later keeps its old mtime,
+which is why the scan time is the right signal once the library exists.)
+Several encodes of one film are one card; a show is one card counting the
+episodes that arrived within a day of its newest one, so a season drop reads
+"10 episodes" and a weekly release reads "New episode".
+
+The index keeps itself current: every library root is watched recursively
+(`src/scan/watch.ts`) and a change triggers a scan fifteen seconds after the
+last one, with a half-hourly scan as a backstop and one pass at startup. A
+scan while one is running queues a single catch-up pass. Only new or changed
+files are probed, so a pass over an unchanged library is a few seconds of
+directory listing.
+
 ## Subtitles
 
 Both sidecar files (`Movie.en.srt`, a `Subs/` folder) and subtitle streams
@@ -218,8 +239,8 @@ media player with no browser and no app: on an LG it appears under
 `marquee.config.json` accepts `"dlna": { "enabled": true, "name": "Marquee", "host": "192.168.x.x" }`
 (`host` only matters on machines with several network adapters).
 
-The tree a TV browses: **Continue Watching · Movies · TV Shows · Collections**,
-with multi-season shows opening to season folders. Every entry carries poster
+The tree a TV browses: **Continue Watching · New Arrivals · Movies · TV Shows ·
+Collections**, with multi-season shows opening to season folders. Every entry carries poster
 art, year, duration and resolution.
 
 Playback over DLNA is deliberately **different from the browser**: the raw file
