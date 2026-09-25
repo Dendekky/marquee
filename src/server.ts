@@ -12,6 +12,7 @@ import { parseCaps, plan } from './stream/compat.ts'
 import { detectHwaccel, ffmpegAvailable } from './stream/detect.ts'
 import { serveFile } from './stream/direct.ts'
 import { serveTranscode } from './stream/transcode.ts'
+import { keyframeBefore } from './stream/seek.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching } from './sources/continue.ts'
@@ -93,6 +94,16 @@ app.get('/api/stream/:mediaId', async (request, reply) => {
   const row = mediaById.get(Number(mediaId)) as MediaRow | undefined
   if (!row) return reply.code(404).send({ error: 'Unknown media' })
   return serveFile(row.path, request, reply)
+})
+
+/** Where a stream opened at `t` will actually begin: the last keyframe at or before it. */
+app.get('/api/seekpoint/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const row = mediaById.get(Number(mediaId)) as MediaRow | undefined
+  if (!row) return reply.code(404).send({ error: 'Unknown media' })
+  const t = Number((request.query as { t?: string }).t ?? 0)
+  const at = await keyframeBefore(row.path, Number.isFinite(t) ? t : 0)
+  return { t: at, requested: t }
 })
 
 app.get('/api/transcode/:mediaId', async (request, reply) => {

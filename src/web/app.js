@@ -568,15 +568,30 @@ class Player {
     clearTimeout(this.seekTimer)
     this.pendingSeek = null
     const seekable = this.stream.seekable
-    this.offset = seekable ? 0 : at
-    const join = this.stream.url.includes('?') ? '&' : '?'
-    this.video.src = seekable ? this.stream.url : `${this.stream.url}${at > 0 ? `${join}t=${Math.floor(at)}` : ''}`
-    this.setupTracks()
-    this.video.play().catch(() => {})
-    if (seekable && at > 0) {
-      this.video.addEventListener('loadedmetadata', () => (this.video.currentTime = at), { once: true })
-    }
+    const token = (this.loadToken = (this.loadToken ?? 0) + 1)
     this.root.classList.add('buffering')
+
+    const open = (from) => {
+      if (token !== this.loadToken) return // superseded by a newer load
+      this.offset = seekable ? 0 : from
+      const join = this.stream.url.includes('?') ? '&' : '?'
+      // A hair past the keyframe, so ffmpeg's "last keyframe at or before"
+      // lands on it rather than the one before through rounding.
+      this.video.src = seekable ? this.stream.url : `${this.stream.url}${from > 0 ? `${join}t=${(from + 0.01).toFixed(3)}` : ''}`
+      this.setupTracks()
+      this.video.play().catch(() => {})
+      if (seekable && at > 0) {
+        this.video.addEventListener('loadedmetadata', () => (this.video.currentTime = at), { once: true })
+      }
+    }
+
+    if (seekable || !(at > 0) || !this.stream.mediaId) return open(at)
+    // A stream copy can only start at a keyframe, which may sit several
+    // seconds before `at`. Ask where it will really start, so that the offset
+    // -- and with it every subtitle cue -- is exact rather than a guess.
+    api(`/api/seekpoint/${this.stream.mediaId}?t=${at}`)
+      .then((r) => open(typeof r.t === 'number' ? r.t : at))
+      .catch(() => open(at))
   }
 
   switchStream(stream) {

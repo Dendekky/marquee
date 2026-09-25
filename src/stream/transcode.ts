@@ -115,7 +115,9 @@ export function buildArgs(
   if (format === 'mpegts') {
     // Transport stream: every packet is self-delimiting, nothing to fragment.
     // ffmpeg inserts the Annex B bitstream filters for H.264/HEVC itself.
-    args.push('-flush_packets', '1', '-f', 'mpegts', 'pipe:1')
+    // No mux delay: timestamps start at zero rather than the muxer's default
+    // 1.4 s, so the player's clock lines up with the seek point exactly.
+    args.push('-muxdelay', '0', '-muxpreload', '0', '-flush_packets', '1', '-f', 'mpegts', 'pipe:1')
     return args
   }
 

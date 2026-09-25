@@ -80,7 +80,11 @@ export async function probe(path: string): Promise<ProbeResult | null> {
         // the language leads and the container's own title, when it adds
         // something, follows as the qualifier.
         let label = name ?? title ?? code ?? 'Unknown'
-        if (name && title && title.toLowerCase() !== name.toLowerCase()) label = `${name} (${title})`
+        if (name && title && title.toLowerCase() !== name.toLowerCase()) {
+          // A title that already leads with the language ("English (CC)")
+          // stands on its own rather than becoming "English (English (CC))".
+          label = title.toLowerCase().startsWith(name.toLowerCase()) ? title : `${name} (${title})`
+        }
         if (forced && !/forced/i.test(label)) label += ' (forced)'
 
         return {
