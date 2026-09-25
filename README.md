@@ -259,6 +259,11 @@ grouped by their TMDb name, which is what merges "Boku No Hero Academia" and
 "My Hero Academia" into one show. Poster images are served from TMDb's CDN,
 not cached locally.
 
+A second request per matched title fetches what the detail page shows beyond
+the card: cast with headshots, director or creator, certification, tagline
+and the vote count behind the rating. Titles matched before this existed are
+back-filled after the next scan, a few at a time.
+
 ## TV playback via DLNA
 
 Marquee is also a **UPnP/DLNA media server**, so a smart TV finds it in its own

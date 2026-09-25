@@ -1,6 +1,6 @@
 import { config } from '../config.ts'
 import { db } from '../db.ts'
-import { lookup } from './tmdb.ts'
+import { lookup, details, type TmdbDetails } from './tmdb.ts'
 
 export interface EnrichStats {
   skipped?: string
@@ -20,6 +20,51 @@ const upsert = db.prepare(`
     backdrop = excluded.backdrop, rating = excluded.rating,
     genres = excluded.genres, miss = excluded.miss, fetched_at = excluded.fetched_at
 `)
+
+const saveDetails = db.prepare(`
+  UPDATE metadata SET tagline = ?, "cast" = ?, crew = ?, certification = ?,
+                      rating = COALESCE(?, rating), votes = ?, details_at = ?
+  WHERE key = ?
+`)
+
+function storeDetails(key: string, d: TmdbDetails | null): void {
+  if (!d) {
+    // Recorded as attempted so a title TMDb has no details for is not retried
+    // on every scan; a later forced enrich starts over.
+    saveDetails.run(null, null, null, null, null, null, Date.now(), key)
+    return
+  }
+  saveDetails.run(
+    d.tagline ?? null, JSON.stringify(d.cast), JSON.stringify(d.crew),
+    d.certification ?? null, d.rating ?? null, d.votes ?? null, Date.now(), key,
+  )
+}
+
+/**
+ * Fetch cast, crew and certification for matched titles that do not have
+ * them yet -- everything matched before this existed, and anything whose
+ * detail request failed. One request per title, so it is throttled and runs
+ * after the main pass rather than inside it.
+ */
+export async function backfillDetails(): Promise<{ fetched: number; failed: number }> {
+  if (!config.tmdbApiKey) return { fetched: 0, failed: 0 }
+  const rows = db
+    .prepare(`SELECT key, kind, tmdb_id FROM metadata WHERE miss = 0 AND tmdb_id IS NOT NULL AND details_at IS NULL`)
+    .all() as unknown as { key: string; kind: 'movie' | 'tv'; tmdb_id: number }[]
+  const stats = { fetched: 0, failed: 0 }
+  let cursor = 0
+  async function worker(): Promise<void> {
+    while (cursor < rows.length) {
+      const r = rows[cursor++]
+      const d = await details(r.kind, r.tmdb_id)
+      storeDetails(r.key, d)
+      if (d) stats.fetched++
+      else stats.failed++
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker))
+  return stats
+}
 
 interface Work {
   key: string
@@ -89,6 +134,7 @@ export async function enrich(options: { force?: boolean } = {}): Promise<EnrichS
           match.overview ?? null, match.poster ?? null, match.backdrop ?? null,
           match.rating ?? null, match.genres ?? null, 0, Date.now(),
         )
+        storeDetails(work.key, await details(work.kind, match.tmdbId))
         stats.matched++
       } else {
         upsert.run(

@@ -42,6 +42,14 @@ export interface Meta extends MetaPreview {
   background?: string
   runtime?: number
   genres?: string[]
+  /** 0-10, from the metadata provider, with the number of votes behind it. */
+  rating?: number
+  votes?: number
+  certification?: string
+  tagline?: string
+  cast?: { name: string; character?: string; profile?: string }[]
+  /** Directors for a film, creators for a show. */
+  crew?: string[]
   /** Present for series only, ordered by season then episode. */
   videos?: Video[]
   /** Present for collections only: the works inside it. */

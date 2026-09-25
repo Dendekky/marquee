@@ -231,6 +231,18 @@
       .detail-text h1 { margin: 0 0 10px; font-size: clamp(30px, 4vw, 52px); line-height: 1.05; font-weight: 800; }
       .detail-text .meta-line { color: var(--muted); margin-bottom: 16px; display: flex; gap: 14px; flex-wrap: wrap; }
       .detail-text .meta-line .rating { color: #46d369; font-weight: 700; }
+      .detail-text .meta-line .cert { border: 1px solid var(--muted); border-radius: 4px; padding: 0 6px; font-size: 12px; line-height: 20px; letter-spacing: .4px; }
+      .detail-text .tagline { margin: -4px 0 10px; color: #d7dae0; font-style: italic; font-size: 16px; }
+      .detail-text .crew { margin: -10px 0 22px; font-size: 14px; color: #d7dae0; }
+      .detail-text .crew span { color: var(--muted); margin-right: 6px; }
+      .cast-row { padding: 0 var(--gutter); }
+      .cast { display: flex; gap: 22px; overflow-x: auto; padding: 6px 0 14px; scrollbar-width: none; }
+      .cast::-webkit-scrollbar { display: none; }
+      .person { flex: 0 0 110px; text-align: center; }
+      .person .face { width: 96px; height: 96px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; font-weight: 700; font-size: 26px; color: var(--muted); }
+      .person .face img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+      .person .who { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .person .as { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .detail-text p.overview { margin: 0 0 24px; font-size: 16px; color: #d7dae0; }
 
       .back {

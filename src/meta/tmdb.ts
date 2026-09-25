@@ -91,6 +91,86 @@ async function genreNames(kind: 'movie' | 'tv'): Promise<Map<number, string>> {
   return map
 }
 
+export interface CastMember {
+  name: string
+  character?: string
+  /** Headshot URL, when TMDb has one. */
+  profile?: string
+}
+
+export interface TmdbDetails {
+  tagline?: string
+  cast: CastMember[]
+  /** Directors for a film, creators for a show. */
+  crew: string[]
+  /** US certification ("PG-13", "TV-MA") when published. */
+  certification?: string
+  rating?: number
+  votes?: number
+}
+
+interface DetailsResponse {
+  tagline?: string
+  vote_average?: number
+  vote_count?: number
+  created_by?: { name: string }[]
+  credits?: {
+    cast?: { name: string; character?: string; profile_path?: string | null; order?: number }[]
+    crew?: { name: string; job?: string }[]
+  }
+  aggregate_credits?: {
+    cast?: { name: string; roles?: { character?: string }[]; profile_path?: string | null; order?: number }[]
+  }
+  release_dates?: { results?: { iso_3166_1: string; release_dates: { certification?: string }[] }[] }
+  content_ratings?: { results?: { iso_3166_1: string; rating?: string }[] }
+}
+
+/**
+ * The facts a detail page shows beyond the search result: cast with
+ * headshots, director or creator, certification, tagline, vote count. One
+ * request per title thanks to append_to_response.
+ */
+export async function details(kind: 'movie' | 'tv', tmdbId: number): Promise<TmdbDetails | null> {
+  if (!config.tmdbApiKey) return null
+  const append = kind === 'movie' ? 'credits,release_dates' : 'aggregate_credits,content_ratings'
+  let d: DetailsResponse
+  try {
+    const res = await fetch(`${BASE}/${kind}/${tmdbId}?api_key=${config.tmdbApiKey}&append_to_response=${append}`)
+    if (!res.ok) return null
+    d = (await res.json()) as DetailsResponse
+  } catch {
+    return null
+  }
+
+  const headshot = (p?: string | null) => (p ? `${IMAGE}/w185${p}` : undefined)
+  const cast: CastMember[] =
+    kind === 'movie'
+      ? (d.credits?.cast ?? []).slice(0, 12).map((c) => ({ name: c.name, character: c.character || undefined, profile: headshot(c.profile_path) }))
+      : (d.aggregate_credits?.cast ?? []).slice(0, 12).map((c) => ({ name: c.name, character: c.roles?.[0]?.character || undefined, profile: headshot(c.profile_path) }))
+
+  const crew =
+    kind === 'movie'
+      ? [...new Set((d.credits?.crew ?? []).filter((c) => c.job === 'Director').map((c) => c.name))]
+      : (d.created_by ?? []).map((c) => c.name)
+
+  let certification: string | undefined
+  if (kind === 'movie') {
+    const us = d.release_dates?.results?.find((r) => r.iso_3166_1 === 'US')
+    certification = us?.release_dates.map((r) => r.certification).find(Boolean) || undefined
+  } else {
+    certification = d.content_ratings?.results?.find((r) => r.iso_3166_1 === 'US')?.rating || undefined
+  }
+
+  return {
+    tagline: d.tagline || undefined,
+    cast,
+    crew,
+    certification,
+    rating: d.vote_average || undefined,
+    votes: d.vote_count || undefined,
+  }
+}
+
 /**
  * Look a title up. Returns null when nothing matched, which callers record so
  * the search is not repeated on every scan.

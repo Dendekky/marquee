@@ -97,8 +97,10 @@ CREATE INDEX IF NOT EXISTS idx_metadata_tmdb ON metadata(tmdb_id);
  * applied here instead. Each is idempotent.
  */
 function addColumn(table: string, column: string, ddl: string): void {
+  // The column may arrive quoted ("cast" is a reserved word); compare bare.
+  const name = column.replace(/"/g, '')
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[]
-  if (!cols.some((c) => c.name === column)) {
+  if (!cols.some((c) => c.name === name)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`)
   }
 }
@@ -108,6 +110,14 @@ function addColumn(table: string, column: string, ddl: string): void {
 // fix made on a laptop.
 addColumn('subtitle', 'offset_ms', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('subtitle', 'rate', 'REAL NOT NULL DEFAULT 1')
+// Detail-page facts fetched per title after the initial match: cast and crew
+// as JSON, a certification, the vote count behind the rating.
+addColumn('metadata', 'tagline', 'TEXT')
+addColumn('metadata', '"cast"', 'TEXT')
+addColumn('metadata', 'crew', 'TEXT')
+addColumn('metadata', 'certification', 'TEXT')
+addColumn('metadata', 'votes', 'INTEGER')
+addColumn('metadata', 'details_at', 'INTEGER')
 
 // Subtitle rows must be stable across rescans: timing corrections are keyed
 // by row id, so re-deriving a file's subtitles has to update rows in place

@@ -6,7 +6,7 @@ import { config } from './config.ts'
 import { db } from './db.ts'
 import { scan } from './scan/scanner.ts'
 import { watchLibraries } from './scan/watch.ts'
-import { enrich } from './meta/enrich.ts'
+import { enrich, backfillDetails } from './meta/enrich.ts'
 import { catalog, listSources, meta, streams } from './sources/registry.ts'
 import { parseCaps, plan } from './stream/compat.ts'
 import { detectHwaccel, ffmpegAvailable } from './stream/detect.ts'
@@ -240,6 +240,8 @@ async function runScan(opts: { reprobe?: boolean; metadata?: boolean; reason: st
       if (opts.metadata === false) return stats
       const metadata = await enrich()
       app.log.info(metadata, 'metadata complete')
+      const detailsStats = await backfillDetails()
+      if (detailsStats.fetched || detailsStats.failed) app.log.info(detailsStats, 'details backfill complete')
       if (!rescanQueued) return { ...stats, metadata }
       opts = { reason: 'queued during scan' }
     } while (true)

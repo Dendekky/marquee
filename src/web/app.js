@@ -143,6 +143,25 @@ function fmtCount(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
 }
 
+/** The people in it: headshots where TMDb has them, initials where it does not. */
+function castRow(cast) {
+  const row = document.createElement('section')
+  row.className = 'row cast-row'
+  row.innerHTML = '<h2>Cast</h2><div class="cast"></div>'
+  const wrap = row.querySelector('.cast')
+  for (const c of cast) {
+    const el = document.createElement('div')
+    el.className = 'person'
+    const initials = c.name.split(/\s+/).slice(0, 2).map((w) => w[0] ?? '').join('')
+    el.innerHTML = `
+      <div class="face">${c.profile ? `<img src="${esc(c.profile)}" alt="">` : `<span>${esc(initials)}</span>`}</div>
+      <div class="who">${esc(c.name)}</div>
+      ${c.character ? `<div class="as">${esc(c.character)}</div>` : ''}`
+    wrap.append(el)
+  }
+  return row
+}
+
 /** "Today", "Yesterday", "3 days ago", then a short date. */
 function fmtArrived(ms) {
   const days = Math.floor((Date.now() - ms) / 86_400_000)
@@ -189,7 +208,7 @@ async function home() {
     const hero = document.createElement('section')
     hero.className = 'hero'
     if (meta.background) hero.style.backgroundImage = `url("${meta.background}")`
-    const line = [meta.year, meta.genres?.slice(0, 3).join(' · '), fmtRuntime(meta.runtime)].filter(Boolean).join('  ·  ')
+    const line = [meta.rating ? `★ ${meta.rating.toFixed(1)}` : null, meta.year, meta.genres?.slice(0, 3).join(' · '), fmtRuntime(meta.runtime)].filter(Boolean).join('  ·  ')
     hero.innerHTML = `
       <div class="hero-body">
         <h1>${esc(meta.name)}</h1>
@@ -275,10 +294,11 @@ async function detail(type, id) {
   if (meta.background) hero.style.backgroundImage = `url("${meta.background}")`
 
   const line = [
-    meta.year,
-    fmtRuntime(meta.runtime),
-    meta.genres?.join(', '),
+    meta.rating ? `<span class="rating">★ ${meta.rating.toFixed(1)}</span>` : '',
+    meta.certification ? `<span class="cert">${esc(meta.certification)}</span>` : '',
+    ...[meta.year, fmtRuntime(meta.runtime), meta.genres?.join(', ')].filter(Boolean).map((l) => `<span>${esc(l)}</span>`),
   ].filter(Boolean)
+  const crewLabel = meta.type === 'series' ? 'Created by' : 'Directed by'
 
   hero.innerHTML = `
     <a class="back" href="#/"><svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>Back</a>
@@ -286,8 +306,10 @@ async function detail(type, id) {
       ${meta.poster ? `<div class="detail-poster"><img src="${esc(meta.poster)}" alt=""></div>` : ''}
       <div class="detail-text">
         <h1>${esc(meta.name)}</h1>
-        <div class="meta-line">${line.map((l) => `<span>${esc(l)}</span>`).join('')}</div>
+        ${meta.tagline ? `<p class="tagline">${esc(meta.tagline)}</p>` : ''}
+        <div class="meta-line">${line.join('')}</div>
         <p class="overview">${esc(meta.description ?? '')}</p>
+        ${meta.crew?.length ? `<p class="crew"><span>${crewLabel}</span> ${esc(meta.crew.join(', '))}</p>` : ''}
         <div class="actions" id="d-actions"></div>
         <div class="versions" id="d-versions" style="margin-top:14px"></div>
       </div>
@@ -295,6 +317,7 @@ async function detail(type, id) {
 
   view.replaceChildren(hero)
   const actions = hero.querySelector('#d-actions')
+  if (meta.cast?.length) view.append(castRow(meta.cast))
 
   if (meta.type === 'collection') {
     const section = document.createElement('section')

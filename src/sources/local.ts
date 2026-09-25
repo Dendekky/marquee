@@ -148,19 +148,44 @@ interface MetadataRow {
   backdrop: string | null
   rating: number | null
   genres: string | null
+  votes?: number | null
+  certification?: string | null
+  tagline?: string | null
+  cast?: string | null
+  crew?: string | null
 }
+
+const META_COLS = 'key, tmdb_id, name, year, overview, poster, backdrop, rating, genres'
+const DETAIL_COLS = `${META_COLS}, votes, certification, tagline, "cast", crew`
 
 /** All metadata in one query, to avoid a lookup per card. */
 function metadataMap(): Map<string, MetadataRow> {
   const all = db
-    .prepare('SELECT key, tmdb_id, name, year, overview, poster, backdrop, rating, genres FROM metadata WHERE miss = 0')
+    .prepare(`SELECT ${META_COLS} FROM metadata WHERE miss = 0`)
     .all() as unknown as MetadataRow[]
   return new Map(all.map((m) => [m.key, m]))
 }
 
-const oneMetadata = db.prepare(
-  'SELECT key, tmdb_id, name, year, overview, poster, backdrop, rating, genres FROM metadata WHERE key = ? AND miss = 0',
-)
+const oneMetadata = db.prepare(`SELECT ${DETAIL_COLS} FROM metadata WHERE key = ? AND miss = 0`)
+
+/** The detail-page facts of a metadata row, JSON columns decoded. */
+function detailsOf(md?: MetadataRow): Pick<Meta, 'rating' | 'votes' | 'certification' | 'tagline' | 'cast' | 'crew'> {
+  if (!md) return {}
+  const json = <T>(s: string | null | undefined): T | undefined => {
+    if (!s) return undefined
+    try { return JSON.parse(s) as T } catch { return undefined }
+  }
+  const cast = json<Meta['cast']>(md.cast)
+  const crew = json<string[]>(md.crew)
+  return {
+    rating: md.rating ?? undefined,
+    votes: md.votes ?? undefined,
+    certification: md.certification ?? undefined,
+    tagline: md.tagline ?? undefined,
+    cast: cast?.length ? cast : undefined,
+    crew: crew?.length ? crew : undefined,
+  }
+}
 
 function moviePreview(group: MediaRow[], meta?: MetadataRow): MetaPreview {
   const best = [...group].sort(byQuality)[0]
@@ -362,6 +387,7 @@ export const localSource: Source = {
         description: md?.overview ?? undefined,
         background: md?.backdrop ?? undefined,
         genres: md?.genres ? md.genres.split(', ') : undefined,
+        ...detailsOf(md),
       }
     }
 
@@ -424,7 +450,7 @@ export const localSource: Source = {
 
       const seriesMeta = db
         .prepare(
-          `SELECT md.overview, md.poster, md.backdrop, md.year, md.genres
+          `SELECT md.overview, md.poster, md.backdrop, md.year, md.genres, md.rating, md.votes, md.certification, md.tagline, md."cast", md.crew
            FROM metadata md WHERE md.miss = 0 AND md.name = ? AND md.kind = 'tv' LIMIT 1`,
         )
         .get(parsed.value) as unknown as MetadataRow | undefined
@@ -454,6 +480,7 @@ export const localSource: Source = {
         background: seriesMeta?.backdrop ?? undefined,
         year: seriesMeta?.year ?? undefined,
         genres: seriesMeta?.genres ? seriesMeta.genres.split(', ') : undefined,
+        ...detailsOf(seriesMeta as MetadataRow | undefined),
         videos,
       }
     }
