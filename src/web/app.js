@@ -129,6 +129,16 @@ function card(item, { wide = false, progress = null } = {}) {
   return el
 }
 
+/** "en" -> "English" in the viewer's own language, falling back to the code. */
+function languageName(code) {
+  try {
+    const name = new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(code)
+    return name && name !== code ? name : code.toUpperCase()
+  } catch {
+    return String(code).toUpperCase()
+  }
+}
+
 function fmtCount(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
 }
@@ -870,7 +880,7 @@ class Player {
     for (const r of results.slice(0, 12)) {
       const b = document.createElement('button')
       b.className = 'result'
-      const flags = [r.language, r.hashMatch ? 'exact match for this file' : null, r.hearingImpaired ? 'SDH' : null].filter(Boolean)
+      const flags = [languageName(r.lang || r.language), r.hashMatch ? 'exact match for this file' : null, r.hearingImpaired ? 'SDH' : null].filter(Boolean)
       b.innerHTML = `
         <span class="r-main">${esc(flags.join(' · '))}</span>
         <span class="r-sub">${esc(r.release)}</span>
