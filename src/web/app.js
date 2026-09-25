@@ -772,7 +772,7 @@ class Player {
         for (let i = 0; i < tracks.length; i++) if (tracks[i].mode === 'showing' && i === index) showing = true
         if (index < 0) showing = ![...tracks].some((t) => t.mode === 'showing')
         b.ariaChecked = String(showing)
-        b.addEventListener('click', () => { this.selectTrack(index); menu.classList.remove('open') })
+        b.addEventListener('click', () => { this.selectTrack(index); menu.classList.remove('open'); $('p-cc').focus() })
         menu.append(b)
       }
       add('Off', -1)
@@ -786,7 +786,7 @@ class Player {
         const b = document.createElement('button')
         b.textContent = s.title
         b.ariaChecked = String(s === this.stream)
-        b.addEventListener('click', () => { this.switchStream(s); menu.classList.remove('open') })
+        b.addEventListener('click', () => { this.switchStream(s); menu.classList.remove('open'); $('p-settings').focus() })
         menu.append(b)
       }
     }
@@ -993,7 +993,7 @@ class Player {
         case 'ArrowDown':
           if (menuOpen) moveFocus(key, menu)
           else if (!IS_TV) this.setVolume(this.video.volume - 0.1)
-          else if (!onControl) scrub.focus()
+          else if (!onControl || active === $('p-back')) scrub.focus()
           else if (onScrubber) $('p-play').focus()
           else moveFocus(key, this.root)
           break
@@ -1001,7 +1001,7 @@ class Player {
           if (menuOpen) moveFocus(key, menu)
           else if (!IS_TV) this.setVolume(this.video.volume + 0.1)
           else if (!onControl) scrub.focus()
-          else if (onScrubber) this.root.focus() // back to the picture
+          else if (onScrubber) $('p-back').focus() // top row: the back button
           else scrub.focus()
           break
 
@@ -1169,11 +1169,14 @@ document.addEventListener('keydown', (e) => {
   if ($('player').classList.contains('open')) return // the player has its own keys
 
   // webOS Back outside the player: step back through the app, exit at the root.
+  // The TV app sets disableBackHistoryAPI, so this key reaches the page at all;
+  // without it webOS performs a silent history.back() itself and the page only
+  // ever sees the keyup, which is how Back used to close a film instead of the
+  // menu that was open in it.
   if (e.keyCode === 461 || e.key === 'Escape') {
-    if (location.hash && location.hash !== '#/') {
-      e.preventDefault()
-      history.back()
-    }
+    e.preventDefault()
+    if (location.hash && location.hash !== '#/') history.back()
+    else if (IS_TV && e.keyCode === 461) window.close()
     return
   }
 
@@ -1183,7 +1186,9 @@ document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' && (key === 'ArrowLeft' || key === 'ArrowRight')) return
 
   e.preventDefault()
-  moveFocus(key)
+  // On a title page the header is not part of the D-pad's world: Back is how
+  // you leave, as on any TV app. Elsewhere Up from the top row reaches it.
+  moveFocus(key, IS_TV && location.hash.startsWith('#/title') ? view : document)
 })
 
 // On a TV nothing is focused after navigation, which leaves the D-pad dead

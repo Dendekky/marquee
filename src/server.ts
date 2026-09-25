@@ -21,6 +21,11 @@ const app = Fastify({ logger: { level: 'info' } })
 
 await app.register(fastifyStatic, {
   root: join(import.meta.dirname, 'web'),
+  // Always revalidate. Without this a TV's browser applies heuristic freshness
+  // and keeps running a stale app.js for minutes after an update; a 304 costs
+  // nothing on a LAN.
+  cacheControl: false,
+  setHeaders: (res) => { res.header('Cache-Control', 'no-cache') },
   prefix: '/',
 })
 

@@ -279,6 +279,18 @@ the address form, and probes again the moment the app returns to the
 foreground — the TV's network stack is often still waking up when it relaunches
 the app after standby.
 
+`appinfo.json` sets `disableBackHistoryAPI: true`, and that line is load-bearing.
+Without it webOS handles the remote's Back key itself with a silent
+`history.back()`; the page never receives the keydown, only the keyup, so no
+handler on the page can intercept it — which is how Back used to close a film
+instead of the subtitle menu open inside it. With the flag, key 461 reaches the
+page and the app decides: close the menu, close the player, step back through
+the app, or exit at the home screen.
+
+The server sends `Cache-Control: no-cache` for the web UI. A TV browser applies
+heuristic freshness otherwise and keeps running a stale `app.js` for minutes
+after an update; on a LAN the revalidating 304 costs nothing.
+
 ## Not done yet
 
 - **Fire TV app** — the web UI works in Silk today; a native Android TV app with

@@ -497,20 +497,24 @@
          aspect-ratio support. Without this every poster collapses to the
          height of its caption. The padding hack reserves the same box. */
       @supports not (aspect-ratio: 1 / 1) {
-        .poster, .detail-poster, .episode .thumb, .next-up img { position: relative; height: 0; overflow: hidden; }
+        .poster, .episode .thumb { position: relative; height: 0; overflow: hidden; }
         .poster { padding: 0 0 150%; }
         .card.wide .poster { padding-bottom: 56.25%; }
-        .detail-poster { padding-bottom: 150%; }
         .episode .thumb { padding-bottom: 56.25%; }
-        .next-up img { padding-bottom: 56.25%; }
         .poster > span { position: absolute; inset: 0; display: grid; place-items: center; padding: 14px; }
-        .detail-poster img { position: absolute; top: 0; left: 0; }
+        /* Percentage padding resolves against the containing block's width.
+           For a card that is the card; for these two it is the whole row, so
+           the padding hack would reserve a poster taller than the screen.
+           Their widths are fixed, so their heights can be too. */
+        .detail-poster { height: 330px; }
+        .next-up img { height: 68px; }
       }
 
       @media (max-width: 720px) {
         :root { --gutter: 16px; }
         .detail-body { flex-direction: column; align-items: flex-start; }
         .detail-poster { flex-basis: auto; width: 140px; }
+        @supports not (aspect-ratio: 1 / 1) { .detail-poster { height: 210px; } }
         .episode { grid-template-columns: 32px 120px 1fr; }
         .episode .dur { display: none; }
         .search { width: 150px; }

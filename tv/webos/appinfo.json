@@ -1,6 +1,6 @@
 {
   "id": "com.marquee.tv",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "vendor": "Marquee",
   "type": "web",
   "main": "index.html",
@@ -12,5 +12,6 @@
   "bgColor": "#0b0c0f",
   "resolution": "1920x1080",
   "supportTouchMode": "none",
-  "requiredACG": []
+  "requiredACG": [],
+  "disableBackHistoryAPI": true
 }
