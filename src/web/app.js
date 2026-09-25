@@ -162,6 +162,9 @@ function castRow(cast) {
   return row
 }
 
+/** Where cues that can no longer occur are moved to: a thousand hours in. */
+const PARKED = 3_600_000
+
 /** "Today", "Yesterday", "3 days ago", then a short date. */
 function fmtArrived(ms) {
   const days = Math.floor((Date.now() - ms) / 86_400_000)
@@ -709,15 +712,17 @@ class Player {
 
     // Cue times in the file are absolute. A stream opened at an offset (every
     // resume or seek on a non-seekable stream) restarts the video clock at
-    // zero, so cues are shifted back by that offset; anything that ended
-    // before the offset becomes a zero-length cue, which never shows.
+    // zero, so cues are shifted back by that offset. Anything that ended
+    // before the offset is parked far past the end of any film: a zero-length
+    // cue would be the natural choice, but webOS's Chromium shows zero-length
+    // cues permanently, all of them at once.
     const shift = this.offset
     for (const cue of track.cues) {
       if (!cue._baked) cue._baked = [cue.startTime, cue.endTime]
       const [bs, be] = cue._baked
       const start = ((bs - o0) / r0) * rate + offset - shift
       const end = ((be - o0) / r0) * rate + offset - shift
-      if (end <= 0) { cue.startTime = 0; cue.endTime = 0; continue }
+      if (end <= 0) { cue.startTime = PARKED; cue.endTime = PARKED + 1; continue }
       cue.startTime = Math.max(0, start)
       cue.endTime = Math.max(cue.startTime + 0.05, end)
     }
