@@ -2,7 +2,24 @@
   "port": 8080,
   "host": "0.0.0.0",
   "libraries": [
-    { "name": "Movies", "path": "D:/Movies", "kind": "movies" }
+    {
+      "name": "Movies",
+      "path": "D:/Movies",
+      "kind": "movies"
+    }
   ],
-  "tmdbApiKey": "your-tmdb-v3-api-key-here"
+  "tmdbApiKey": "your-tmdb-v3-api-key-here",
+  "subtitles": {
+    "languages": [
+      "en"
+    ],
+    "opensubtitles": {
+      "apiKey": "your-opensubtitles-api-key",
+      "username": "optional",
+      "password": "optional"
+    },
+    "subdl": {
+      "apiKey": "your-subdl-api-key"
+    }
+  }
 }

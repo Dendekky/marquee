@@ -120,6 +120,8 @@ which says nothing about whether the driver works.
 | `GET /api/recent?limit=` | New arrivals: latest works by file time, one card per film or show |
 | `GET /api/subtitle/:id` | WebVTT, with any saved timing correction applied |
 | `POST /api/subtitle/:id/sync` | Save `{ offset, rate }` for a subtitle |
+| `GET /api/subtitles/find/:mediaId?lang=` | Online subtitle candidates for a file, best first |
+| `POST /api/subtitles/fetch/:mediaId` | Download `{ provider, id }`, save beside the video, index it |
 | `GET /api/thumb/:mediaId` | Still frame, generated and cached on first request |
 | `POST /api/scan` | Re-index, then fetch metadata for anything new |
 | `POST /api/metadata?force=` | Metadata lookup alone |
@@ -203,6 +205,32 @@ muxed into the container are indexed. Everything is converted to **WebVTT** on
 request and cached — browsers reject SRT outright. Legacy files are frequently
 Windows-1252, so a failed decode is retried with explicit charsets before
 giving up. Bitmap subtitles (PGS/VobSub) are skipped: they would need OCR.
+
+### Finding subtitles online
+
+When a file has no subtitles (or not the ones you want), the player's subtitle
+menu offers **Find subtitles online…**. Marquee asks every configured
+provider — OpenSubtitles and Subdl are built in (`src/subs/`) — for this exact
+file, identified by the OpenSubtitles hash of its bytes where possible and by
+TMDb id otherwise, merges the answers and ranks them: an exact-file match
+first, then how closely the release name matches the file name, then
+popularity. Picking one downloads it, saves it beside the video under the
+sidecar naming the scanner already understands (`Film.en.srt`, `.hi` for
+hearing-impaired), indexes it, and switches to it. From then on it is an
+ordinary subtitle: available on every device, with timing correction.
+
+```json
+"subtitles": {
+  "languages": ["en"],
+  "opensubtitles": { "apiKey": "…", "username": "optional", "password": "optional" },
+  "subdl": { "apiKey": "…" }
+}
+```
+
+Both services issue free API keys. OpenSubtitles limits downloads per day
+(more with an account login, which is what the optional username and password
+are for). Keys may also be supplied as `OPENSUBTITLES_API_KEY` and
+`SUBDL_API_KEY` in the environment.
 
 ### Timing correction
 

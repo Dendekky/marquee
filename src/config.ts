@@ -30,6 +30,17 @@ export interface Config {
    * the machine has several; otherwise the first non-internal IPv4 is used.
    */
   dlna: { enabled: boolean; name: string; host?: string }
+  /**
+   * On-demand subtitle download from the player's subtitle menu. Each provider
+   * is optional; with none configured the menu simply has no "find" entry.
+   * Keys can also come from OPENSUBTITLES_API_KEY and SUBDL_API_KEY.
+   */
+  subtitles: {
+    /** ISO 639-1 codes to search, first is the default. */
+    languages: string[]
+    opensubtitles?: { apiKey: string; username?: string; password?: string }
+    subdl?: { apiKey: string }
+  }
 }
 
 const CONFIG_PATH = resolve(process.cwd(), 'marquee.config.json')
@@ -43,6 +54,7 @@ const DEFAULTS: Config = {
   ffprobe: 'ffprobe',
   hwaccel: 'qsv',
   dlna: { enabled: true, name: 'Marquee' },
+  subtitles: { languages: ['en'] },
 }
 
 export function loadConfig(): Config {
@@ -53,7 +65,18 @@ export function loadConfig(): Config {
     ...raw,
     tmdbApiKey: process.env.TMDB_API_KEY ?? raw.tmdbApiKey,
     dlna: { ...DEFAULTS.dlna, ...(raw.dlna ?? {}) },
+    subtitles: subtitleConfig(raw.subtitles),
     libraries: (raw.libraries ?? []).map((l) => ({ ...l, path: resolve(l.path) })),
+  }
+}
+
+function subtitleConfig(raw: Partial<Config['subtitles']> | undefined): Config['subtitles'] {
+  const os = process.env.OPENSUBTITLES_API_KEY ?? raw?.opensubtitles?.apiKey
+  const sd = process.env.SUBDL_API_KEY ?? raw?.subdl?.apiKey
+  return {
+    languages: raw?.languages?.length ? raw.languages.map((l) => l.toLowerCase()) : DEFAULTS.subtitles.languages,
+    ...(os ? { opensubtitles: { ...raw?.opensubtitles, apiKey: os } } : {}),
+    ...(sd ? { subdl: { apiKey: sd } } : {}),
   }
 }
 

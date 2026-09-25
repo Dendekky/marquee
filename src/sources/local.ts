@@ -184,7 +184,7 @@ const selectSubtitles = db.prepare(
    ORDER BY forced, CASE WHEN lang = 'en' THEN 0 ELSE 1 END, label, id`,
 )
 
-function subtitlesFor(mediaId: number): SubtitleTrack[] {
+export function subtitlesFor(mediaId: number): SubtitleTrack[] {
   const found = selectSubtitles.all(mediaId) as unknown as {
     id: number
     lang: string | null

@@ -16,6 +16,8 @@ import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching } from './sources/continue.ts'
 import { recentArrivals } from './sources/recent.ts'
+import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
+import { ProviderError } from './subs/providers.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
 import type { MediaType } from './sources/types.ts'
 
@@ -105,6 +107,33 @@ app.get('/api/transcode/:mediaId', async (request, reply) => {
 })
 
 // ---------------------------------------------------------- subs and art
+
+/** Candidates from every configured subtitle provider, best first. */
+app.get('/api/subtitles/find/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const { lang } = request.query as { lang?: string }
+  try {
+    return await findSubtitles(Number(mediaId), lang?.toLowerCase())
+  } catch (err) {
+    const status = err instanceof ProviderError && err.status && err.status >= 400 && err.status < 600 ? err.status : 502
+    return reply.code(status).send({ error: err instanceof Error ? err.message : 'Subtitle search failed' })
+  }
+})
+
+/** Download one candidate, save it beside the video, index it, return the track. */
+app.post('/api/subtitles/fetch/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const body = (request.body ?? {}) as { provider?: string; id?: string; lang?: string }
+  if (!body.provider || !body.id) return reply.code(400).send({ error: 'provider and id are required' })
+  try {
+    const track = await fetchSubtitle(Number(mediaId), body.provider, body.id, body.lang?.toLowerCase())
+    request.log.info({ mediaId, provider: body.provider, label: track.label }, 'subtitle downloaded')
+    return track
+  } catch (err) {
+    const status = err instanceof ProviderError && err.status && err.status >= 400 && err.status < 600 ? err.status : 502
+    return reply.code(status).send({ error: err instanceof Error ? err.message : 'Subtitle download failed' })
+  }
+})
 
 app.get('/api/subtitle/:id', async (request, reply) => {
   const { id } = request.params as { id: string }

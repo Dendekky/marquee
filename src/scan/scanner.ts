@@ -1,11 +1,11 @@
 import { readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join, extname, basename } from 'node:path'
+import { join, extname, basename, parse } from 'node:path'
 import { config, type Library } from '../config.ts'
 import { db, episodeKey, titleKey } from '../db.ts'
 import { cleanFolderName, numericSuffix, parseName } from './parse.ts'
 import { probe } from './probe.ts'
-import { findSidecars } from './subtitles.ts'
+import { describeSidecar, findSidecars } from './subtitles.ts'
 
 const VIDEO_EXT = new Set([
   '.mkv', '.mp4', '.m4v', '.avi', '.mov', '.wmv', '.flv',
@@ -76,6 +76,18 @@ const upsertEmbedded = db.prepare(`
   ON CONFLICT(media_id, stream_ix) WHERE stream_ix IS NOT NULL
   DO UPDATE SET lang = excluded.lang, label = excluded.label, forced = excluded.forced
 `)
+/**
+ * Register a sidecar that appeared outside a scan (a subtitle just downloaded
+ * from the player). Same labelling and the same upsert as the scanner, so a
+ * later scan finds the row already there and keeps it.
+ */
+export function indexSidecar(mediaId: number, videoPath: string, sidecarPath: string): number {
+  const d = describeSidecar(parse(videoPath).name, parse(sidecarPath).name)
+  upsertSidecar.run(mediaId, sidecarPath, d.lang ?? null, d.label, d.forced ? 1 : 0)
+  const row = db.prepare('SELECT id FROM subtitle WHERE media_id = ? AND path = ?').get(mediaId, sidecarPath) as { id: number }
+  return row.id
+}
+
 // Rows for sidecar files that have since been deleted, or streams no longer
 // present, are removed by exclusion from the set just seen.
 const pruneSidecars = db.prepare(`

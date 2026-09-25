@@ -441,6 +441,16 @@
       .menu button:hover { background: rgba(255,255,255,.08); }
       .menu button[aria-checked="true"]::before { content: "✓"; color: var(--accent); }
       .menu button:not([aria-checked="true"])::before { content: ""; width: 10px; display: inline-block; }
+      .menu.wide { min-width: 520px; max-width: 680px; }
+      .menu .menu-note { padding: 6px 14px 10px; font-size: 13px; color: var(--muted); }
+      .menu .menu-note.err { color: #ff9b9b; }
+      .menu button.find { color: var(--accent); font-weight: 600; border-top: 1px solid var(--border); margin-top: 6px; padding-top: 11px; }
+      .menu button.find::before, .menu button.result::before { display: none; }
+      .menu button.result { flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 14px; }
+      .menu button.result:disabled { opacity: .6; }
+      .menu .r-main { font-weight: 600; }
+      .menu .r-sub { max-width: 100%; font-size: 12px; color: #c9ced6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .menu .r-meta { font-size: 11px; color: var(--muted); }
 
       .next-up {
         position: absolute;

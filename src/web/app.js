@@ -16,6 +16,16 @@ function post(path, body) {
   }).catch(() => {})
 }
 
+/** Like api(), but surfaces the server's own error message. */
+async function apiStrict(path, options) {
+  const response = await fetch(path, options)
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new Error(body.error || `${response.status} ${response.statusText}`)
+  }
+  return response.json()
+}
+
 function esc(value) {
   return String(value ?? '').replace(
     /[&<>"']/g,
@@ -117,6 +127,10 @@ function card(item, { wide = false, progress = null } = {}) {
     el.querySelector('.poster').append(img)
   }
   return el
+}
+
+function fmtCount(n) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
 }
 
 /** "Today", "Yesterday", "3 days ago", then a short date. */
@@ -623,7 +637,8 @@ class Player {
     // Forced tracks go through selectTrack rather than the `default` attribute
     // so the sync baseline is established for them too.
     if (forcedIndex >= 0) this.selectTrack(forcedIndex)
-    $('p-cc').disabled = !(this.stream.subtitles?.length)
+    // Never disabled: with no tracks the menu offers to find some online.
+    $('p-cc').disabled = false
   }
 
   selectTrack(index) {
@@ -783,6 +798,7 @@ class Player {
       return
     }
     menu.dataset.kind = kind
+    menu.classList.remove('wide')
     menu.innerHTML = ''
 
     if (kind === 'cc') {
@@ -801,6 +817,14 @@ class Player {
       add('Off', -1)
       ;(this.stream.subtitles ?? []).forEach((t, i) => add(t.label, i))
       if (this.activeTrack >= 0) menu.append(this.syncControls())
+
+      if (this.stream.mediaId) {
+        const find = document.createElement('button')
+        find.className = 'find'
+        find.textContent = this.stream.subtitles?.length ? 'Find more subtitles online…' : 'Find subtitles online…'
+        find.addEventListener('click', () => this.findSubtitles(menu))
+        menu.append(find)
+      }
     }
 
     if (kind === 'quality') {
@@ -816,6 +840,78 @@ class Player {
 
     menu.classList.add('open')
     menu.querySelector('button')?.focus()
+  }
+
+  /**
+   * "Find subtitles online": search the configured providers for this exact
+   * file, list what came back, and on a pick download it beside the video,
+   * index it and switch to it. From then on it is an ordinary sidecar.
+   */
+  async findSubtitles(menu) {
+    const mediaId = this.stream?.mediaId
+    if (!mediaId) return
+    menu.classList.add('wide')
+    menu.innerHTML = '<h5>Subtitles</h5><div class="menu-note">Searching…</div>'
+
+    let results
+    try {
+      results = await apiStrict(`/api/subtitles/find/${mediaId}`)
+    } catch (err) {
+      menu.innerHTML = `<h5>Subtitles</h5><div class="menu-note err">${esc(err.message)}</div>`
+      this.menuBackButton(menu)
+      return
+    }
+
+    menu.innerHTML = `<h5>${results.length ? 'Subtitles found' : 'Subtitles'}</h5>`
+    if (!results.length) menu.insertAdjacentHTML('beforeend', '<div class="menu-note">Nothing found for this title.</div>')
+
+    for (const r of results.slice(0, 12)) {
+      const b = document.createElement('button')
+      b.className = 'result'
+      const flags = [r.language, r.hashMatch ? 'exact match for this file' : null, r.hearingImpaired ? 'SDH' : null].filter(Boolean)
+      b.innerHTML = `
+        <span class="r-main">${esc(flags.join(' · '))}</span>
+        <span class="r-sub">${esc(r.release)}</span>
+        <span class="r-meta">${r.downloads ? `${fmtCount(r.downloads)} downloads · ` : ''}${esc(r.providerName)}</span>`
+      b.addEventListener('click', async () => {
+        if (b.disabled) return
+        b.disabled = true
+        b.querySelector('.r-meta').textContent = 'Downloading…'
+        try {
+          const track = await apiStrict(`/api/subtitles/fetch/${mediaId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider: r.provider, id: r.id }),
+          })
+          this.addTrack(track)
+          this.toast(`Subtitles added: ${track.label}`)
+          menu.classList.remove('open', 'wide')
+          $('p-cc').focus()
+        } catch (err) {
+          b.disabled = false
+          b.querySelector('.r-meta').textContent = err.message
+        }
+      })
+      menu.append(b)
+    }
+    this.menuBackButton(menu)
+    menu.querySelector('button')?.focus()
+  }
+
+  menuBackButton(menu) {
+    const back = document.createElement('button')
+    back.className = 'find'
+    back.textContent = '‹ Back'
+    back.addEventListener('click', () => { menu.classList.remove('open', 'wide'); this.openMenu('cc') })
+    menu.append(back)
+  }
+
+  /** A track that arrived after the stream opened: register it and switch to it. */
+  addTrack(track) {
+    this.stream.subtitles = [...(this.stream.subtitles ?? []), track]
+    // Rebuilding the <track> list resets the selection; restore it to the new one.
+    this.setupTracks()
+    this.selectTrack(this.stream.subtitles.length - 1)
   }
 
   // ---- rendering
