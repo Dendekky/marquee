@@ -684,11 +684,17 @@ class Player {
     const { offset: o0, rate: r0 } = this.syncBase
     const { offset, rate } = this.sync
 
+    // Cue times in the file are absolute. A stream opened at an offset (every
+    // resume or seek on a non-seekable stream) restarts the video clock at
+    // zero, so cues are shifted back by that offset; anything that ended
+    // before the offset becomes a zero-length cue, which never shows.
+    const shift = this.offset
     for (const cue of track.cues) {
       if (!cue._baked) cue._baked = [cue.startTime, cue.endTime]
       const [bs, be] = cue._baked
-      const start = ((bs - o0) / r0) * rate + offset
-      const end = ((be - o0) / r0) * rate + offset
+      const start = ((bs - o0) / r0) * rate + offset - shift
+      const end = ((be - o0) / r0) * rate + offset - shift
+      if (end <= 0) { cue.startTime = 0; cue.endTime = 0; continue }
       cue.startTime = Math.max(0, start)
       cue.endTime = Math.max(cue.startTime + 0.05, end)
     }
