@@ -215,6 +215,33 @@ show a tick when watched and a bar when part-way; episode rows do the same.
 Routes: `POST /api/watched/:id {watched}`, `PUT|DELETE /api/list/:id`,
 `GET /api/list`.
 
+## Search
+
+The header box searches titles (matching TMDb names as well as file names,
+accent-insensitively), people (cast, directors, creators, with how many of
+their titles you have), genres (as links into the filtered browse pages) and
+episodes (by their real TMDb titles). Results are one page, `#/search?q=…`,
+so Back returns to where you were.
+
+## Artwork cache
+
+Every TMDb image URL in an API response is rewritten to `/api/img/<size>/<file>`
+(an `onSend` hook in `src/server.ts`); the first request fetches the image and
+keeps it under `data/img/`, after which posters, backdrops, stills and
+headshots come from the LAN with immutable cache headers, and the library
+browses with the internet down. DLNA keeps the original URLs, since a TV's own
+media browser fetches art itself.
+
+## 10-bit and HDR
+
+Roughly a quarter of an anime-heavy library is 10-bit HEVC. The LG TV decodes
+it (and HDR) natively, so the TV path copies it untouched. A browser re-encode
+is pinned to 8-bit 4:2:0 (`videoFilters` in `src/stream/transcode.ts`) — the
+software encoder would otherwise emit High 10, which no browser plays — and an
+HDR source (PQ or HLG, recorded at probe time) is tone-mapped to BT.709 first
+(zscale + hable), at roughly 70 fps for 1080p on this machine. The version
+picker labels tracks "HEVC 10-bit" and "HDR".
+
 ## Details pages
 
 A film or show page carries rating, certification, tagline, director or

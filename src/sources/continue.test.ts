@@ -51,3 +51,8 @@ test('release debris is not an episode title', async () => {
   assert.equal(episodeTitle('Strange Love', 1), 'Strange Love')
   assert.equal(episodeTitle('', 7), 'Episode 7')
 })
+
+test('a leading separator left by the file name is dropped', async () => {
+  const { episodeTitle } = await import('./continue.ts')
+  assert.equal(episodeTitle('- Everybody Hates Snow Day', 13), 'Everybody Hates Snow Day')
+})

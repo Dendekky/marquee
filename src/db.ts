@@ -122,6 +122,8 @@ addColumn('metadata', 'details_at', 'INTEGER')
 // probed by code that knows about it; filled in on demand after that.
 addColumn('media', 'audio_streams', 'TEXT')
 addColumn('media', 'chapters', 'TEXT')
+addColumn('media', 'bit_depth', 'INTEGER')
+addColumn('media', 'hdr', 'INTEGER')
 // TMDb recommendations, as tmdb ids (JSON); resolved against the library at request time.
 addColumn('metadata', 'similar', 'TEXT')
 

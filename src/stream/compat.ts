@@ -139,6 +139,8 @@ export function describeQuality(media: {
   video_codec?: string | null
   size?: number | null
   duration?: number | null
+  bit_depth?: number | null
+  hdr?: number | null
 }): string {
   const parts: string[] = []
 
@@ -146,7 +148,8 @@ export function describeQuality(media: {
   if (h >= 2000) parts.push('4K')
   else if (h > 0) parts.push(`${h}p`)
 
-  if (media.video_codec) parts.push(media.video_codec.toUpperCase())
+  if (media.video_codec) parts.push(media.video_codec.toUpperCase() + (media.bit_depth && media.bit_depth > 8 ? ` ${media.bit_depth}-bit` : ''))
+  if (media.hdr) parts.push('HDR')
 
   // Bitrate is what actually separates two files of the same resolution, so
   // it belongs in the label rather than only in the sort order.

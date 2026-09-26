@@ -172,6 +172,12 @@
       .person-head h1 { margin: 0 0 4px; font-size: 36px; }
       .person-head p { margin: 0; color: var(--muted); }
       .row.alike { padding: 0 var(--gutter); }
+      .search-head { padding: 100px var(--gutter) 6px; }
+      .search-head h1 { margin: 0 0 4px; font-size: 30px; }
+      .search-head p { margin: 0; color: var(--muted); }
+      .search-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px var(--gutter) 6px; }
+      .search-chips .chip { text-decoration: none; }
+      .section .episodes { padding: 0 var(--gutter); }
       .row.alike h2 { padding-left: 0; }
       .episode.watched .num { color: #46d369; }
       .episode .thumb .progress-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
@@ -590,7 +596,7 @@
         <a href="#/movies" data-route="movies">Movies</a>
         <a href="#/tv" data-route="tv">TV</a>
       </nav>
-      <input class="search" id="search" type="search" placeholder="Search titles…" />
+      <input class="search" id="search" type="search" placeholder="Search titles, people, genres…" />
     </header>
 
     <main id="view"></main>

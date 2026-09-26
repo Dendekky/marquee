@@ -69,6 +69,23 @@ export function outputMime(plan: PlaybackPlan, variant: string = 'default'): str
   return outputFormat(plan, variant) === 'mpegts' ? 'video/mp2t' : 'video/mp4'
 }
 
+/**
+ * Video filters for a re-encode. Browsers decode 8-bit 4:2:0 H.264 and nothing
+ * fancier, so the output is pinned to that whatever the source; QuickSync
+ * happens to do the conversion on its own, the software encoder would emit
+ * High 10 that no browser plays. An HDR source (PQ or HLG) is tone-mapped to
+ * BT.709 first, or it comes out grey and washed. The TV path never gets here:
+ * it copies HEVC 10-bit and HDR as-is and the set handles both.
+ */
+export function videoFilters(source: { hdr?: boolean | number | null }): string[] {
+  const chain: string[] = []
+  if (source.hdr) {
+    chain.push('zscale=t=linear:npl=100', 'format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=hable:desat=0', 'zscale=t=bt709:m=bt709:r=tv')
+  }
+  chain.push(config.hwaccel === 'qsv' ? 'format=nv12' : 'format=yuv420p')
+  return ['-vf', chain.join(',')]
+}
+
 export function buildArgs(
   path: string,
   plan: PlaybackPlan,
@@ -76,6 +93,7 @@ export function buildArgs(
   videoCodec?: string | null,
   variant: string = 'default',
   audioIndex: number = 0,
+  source: { hdr?: boolean | number | null } = {},
 ): string[] {
   const args: string[] = ['-hide_banner', '-loglevel', 'error']
 
@@ -101,7 +119,7 @@ export function buildArgs(
     // default hev1 is rejected by some.
     if (format === 'mp4' && videoCodec?.toLowerCase() === 'hevc') args.push('-tag:v', 'hvc1')
   } else {
-    args.push(...videoEncoderArgs())
+    args.push(...videoFilters(source), ...videoEncoderArgs())
   }
 
   if (plan.audio === 'copy') {
@@ -158,11 +176,12 @@ export async function serveTranscode(
   reply: FastifyReply,
   videoCodec?: string | null,
   audioIndex: number = 0,
+  source: { hdr?: boolean | number | null } = {},
 ): Promise<void> {
   const q = request.query as { t?: string; x?: string }
   const seek = Number(q.t ?? 0)
   const variant = q.x && q.x in MUX_VARIANTS ? q.x : 'default'
-  const args = buildArgs(path, plan, Number.isFinite(seek) && seek > 0 ? seek : 0, videoCodec, variant, audioIndex)
+  const args = buildArgs(path, plan, Number.isFinite(seek) && seek > 0 ? seek : 0, videoCodec, variant, audioIndex, source)
 
   let child: ChildProcessWithoutNullStreams
   try {

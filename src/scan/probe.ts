@@ -21,6 +21,10 @@ export interface ProbeResult {
   videoCodec?: string
   audioCodec?: string
   container?: string
+  /** 8 or 10 (12 exists but is rare). */
+  bitDepth?: number
+  /** PQ or HLG transfer: needs tone-mapping for an SDR client when re-encoded. */
+  hdr?: boolean
   subtitles: EmbeddedSubtitle[]
   audio: AudioStream[]
   chapters: Chapter[]
@@ -41,6 +45,8 @@ interface FfprobeStream {
   index?: number
   codec_type?: string
   codec_name?: string
+  pix_fmt?: string
+  color_transfer?: string
   channels?: number
   width?: number
   height?: number
@@ -140,6 +146,8 @@ export async function probe(path: string): Promise<ProbeResult | null> {
       width: video?.width,
       height: video?.height,
       videoCodec: video?.codec_name,
+      bitDepth: video?.pix_fmt ? (/p1[02]|p1[02]le|p1[02]be/.test(video.pix_fmt) ? (video.pix_fmt.includes('12') ? 12 : 10) : 8) : undefined,
+      hdr: video?.color_transfer ? ['smpte2084', 'arib-std-b67'].includes(video.color_transfer) : undefined,
       audioCodec: audio?.codec_name,
       container: data.format?.format_name?.split(',')[0],
       subtitles,

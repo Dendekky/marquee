@@ -54,7 +54,7 @@ const query = db.prepare(`
  * "Episode 1". A title with any ordinary word in it is kept.
  */
 export function episodeTitle(title: string | null | undefined, episode: number | null | undefined): string {
-  const t = (title ?? '').trim()
+  const t = (title ?? '').trim().replace(/^[\s\-–—:.]+/, '')
   // Real episode titles do not contain resolutions, codecs or source tags.
   const debris = /(^|[\s._-])(\d{3,4}p|x26[45]|h\.?26[45]|hevc|web-?dl|webrip|blu-?ray|brrip|bdrip|hdtv|hdrip|dvdrip|remux)([\s._-]|$)/i
   return !t || debris.test(t) ? `Episode ${episode ?? '?'}` : t

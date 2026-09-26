@@ -145,6 +145,70 @@ function fmtCount(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
 }
 
+/** Search results: titles, people, genres, episodes, in that order. */
+async function searchPage(q) {
+  if (search.value.trim() !== q) search.value = q
+  if (q.length < 2) { view.innerHTML = '<div class="empty">Type at least two letters.</div>'; return }
+  view.innerHTML = '<div class="empty">Searching…</div>'
+  const r = await api(`/api/search?q=${encodeURIComponent(q)}`)
+  view.replaceChildren()
+  const total = r.titles.length + r.people.length + r.genres.length + r.episodes.length
+  const head = document.createElement('div')
+  head.className = 'search-head'
+  head.innerHTML = `<h1>Results for “${esc(q)}”</h1><p>${total ? `${total} match${total === 1 ? '' : 'es'}` : 'Nothing found'}</p>`
+  view.append(head)
+  if (!total) return
+
+  if (r.genres.length || r.people.length) {
+    const chips = document.createElement('div')
+    chips.className = 'search-chips'
+    for (const g of r.genres) {
+      chips.insertAdjacentHTML('beforeend', `<a class="chip" href="#/movies?genre=${encodeURIComponent(g)}">${esc(g)} films</a><a class="chip" href="#/tv?genre=${encodeURIComponent(g)}">${esc(g)} shows</a>`)
+    }
+    view.append(chips)
+  }
+  if (r.people.length) {
+    const row = document.createElement('section')
+    row.className = 'row cast-row'
+    row.innerHTML = '<h2>People</h2><div class="cast"></div>'
+    const wrap = row.querySelector('.cast')
+    for (const p of r.people) {
+      const initials = p.name.split(/\s+/).slice(0, 2).map((w) => w[0] ?? '').join('')
+      wrap.insertAdjacentHTML('beforeend', `<a class="person" href="#/person/${encodeURIComponent(p.name)}"><div class="face">${p.profile ? `<img src="${esc(p.profile)}" alt="">` : `<span>${esc(initials)}</span>`}</div><div class="who">${esc(p.name)}</div><div class="as">${p.count} title${p.count === 1 ? '' : 's'}</div></a>`)
+    }
+    view.append(row)
+  }
+  if (r.titles.length) {
+    const sec = document.createElement('section')
+    sec.className = 'section'
+    sec.innerHTML = '<h2>Titles</h2><div class="grid tight"></div>'
+    sec.querySelector('.grid').append(...r.titles.map((t) => card(t)))
+    view.append(sec)
+  }
+  if (r.episodes.length) {
+    const sec = document.createElement('section')
+    sec.className = 'section'
+    sec.innerHTML = '<h2>Episodes</h2><div class="episodes"></div>'
+    const list = sec.querySelector('.episodes')
+    for (const e of r.episodes) {
+      const row = document.createElement('button')
+      row.className = 'episode'
+      row.innerHTML = `
+        <span class="num">${e.episode}</span>
+        <span class="thumb">${e.still || e.poster ? `<img alt="" src="${esc(e.still ?? e.poster)}">` : ''}${ICON.play}</span>
+        <span class="ep-text"><h4>${esc(e.title)}</h4><span class="sub">${esc(e.show)} · S${pad(e.season)}E${pad(e.episode)}</span></span>
+        <span class="dur"></span>`
+      row.addEventListener('click', async () => {
+        const full = await api(`/api/meta/series/${encodeURIComponent(e.seriesId)}`)
+        const video = full.videos.find((v) => v.id === e.id)
+        if (video) playEpisode(full, video)
+      })
+      list.append(row)
+    }
+    view.append(sec)
+  }
+}
+
 /** A person: everything in the library they appear in, with the role. */
 async function person(name) {
   view.innerHTML = '<div class="empty">Loading…</div>'
@@ -1596,12 +1660,14 @@ search.addEventListener('input', () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     const q = search.value.trim()
-    const route = location.hash.startsWith('#/tv') ? 'tv' : 'movies'
-    const params = new URLSearchParams((location.hash.split('?')[1] ?? ''))
-    if (q) params.set('q', q); else params.delete('q')
-    const qs = params.toString()
-    location.hash = `#/${route}${qs ? '?' + qs : ''}`
+    if (q.length >= 2) location.hash = `#/search?q=${encodeURIComponent(q)}`
+    else if (location.hash.startsWith('#/search')) history.back()
   }, 250)
+})
+search.addEventListener('keydown', (e) => {
+  // Down from the box goes to the results; Enter commits at once.
+  if (e.key === 'ArrowDown' || e.key === 'Down') { e.preventDefault(); view.querySelector(FOCUSABLE)?.focus() }
+  if (e.key === 'Enter' && search.value.trim().length >= 2) { clearTimeout(searchTimer); location.hash = `#/search?q=${encodeURIComponent(search.value.trim())}`; view.querySelector(FOCUSABLE)?.focus() }
 })
 
 function setActive(route) {
@@ -1623,6 +1689,7 @@ async function route() {
     else if (parts[0] === 'tv') { setActive('tv'); await browse('series', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'title' && parts[2]) { setActive(null); await detail(parts[1], decodeURIComponent(parts[2])) }
     else if (parts[0] === 'person' && parts[1]) { setActive(null); await person(decodeURIComponent(parts[1])) }
+    else if (parts[0] === 'search') { setActive(null); await searchPage(q) }
     else location.hash = '#/'
   } catch (err) {
     view.innerHTML = `<div class="empty">${esc(err.message)}</div>`

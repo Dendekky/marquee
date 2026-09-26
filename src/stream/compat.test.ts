@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseCaps, plan, DEFAULT_CAPS } from './compat.ts'
+import { parseCaps, plan, DEFAULT_CAPS, describeQuality } from './compat.ts'
 
 const mkvHevcAc3 = { container: 'matroska', video_codec: 'hevc', audio_codec: 'ac3', probed: 1 }
 const mp4H264Ac3 = { container: 'mov', video_codec: 'h264', audio_codec: 'ac3', probed: 1 }
@@ -71,4 +71,9 @@ test('ts: codecs a transport stream cannot carry are re-encoded even if decodabl
 test('ts does not affect direct play', () => {
   const tv = parseCaps('h264,aac,mkv,ts')
   assert.equal(plan(mkvH264Aac, tv).mode, 'direct')
+})
+
+test('quality label names 10-bit and HDR', () => {
+  assert.equal(describeQuality({ height: 1080, video_codec: 'hevc', bit_depth: 10, hdr: 1 }), '1080p · HEVC 10-bit · HDR')
+  assert.equal(describeQuality({ height: 720, video_codec: 'h264', bit_depth: 8, hdr: 0 }), '720p · H264')
 })

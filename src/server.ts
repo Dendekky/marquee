@@ -14,12 +14,13 @@ import { serveFile } from './stream/direct.ts'
 import { serveTranscode } from './stream/transcode.ts'
 import { keyframeBefore } from './stream/seek.ts'
 import { trickplay, trickplaySheet } from './stream/trickplay.ts'
+import { cachedImage, contentTypeFor, localiseImageUrls } from './stream/images.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching, nextUp } from './sources/continue.ts'
 import { recentArrivals } from './sources/recent.ts'
 import { setWatched, addToList, removeFromList, watchlistIds } from './sources/marks.ts'
-import { titlesWithPerson } from './sources/local.ts'
+import { titlesWithPerson, peopleMatching, episodesMatching } from './sources/local.ts'
 import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
 import { ProviderError } from './subs/providers.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
@@ -35,6 +36,24 @@ await app.register(fastifyStatic, {
   cacheControl: false,
   setHeaders: (res) => { res.header('Cache-Control', 'no-cache') },
   prefix: '/',
+})
+
+// Artwork URLs in every JSON response point at the local image cache rather
+// than TMDb's CDN (the rows keep the originals; DLNA keeps them too, since a
+// TV's own media browser fetches art itself).
+app.addHook('onSend', async (_request, reply, payload) => {
+  const type = String(reply.getHeader('content-type') ?? '')
+  if (typeof payload === 'string' && type.includes('application/json')) return localiseImageUrls(payload)
+  return payload
+})
+
+app.get('/api/img/:size/:file', async (request, reply) => {
+  const { size, file } = request.params as { size: string; file: string }
+  const buf = await cachedImage(size, file)
+  if (!buf) return reply.code(404).send({ error: 'No such image' })
+  reply.header('Content-Type', contentTypeFor(file))
+  reply.header('Cache-Control', 'public, max-age=31536000, immutable')
+  return reply.send(buf)
 })
 
 // UPnP control points POST SOAP as XML; the DLNA routes want it as a string.
@@ -159,7 +178,8 @@ app.get('/api/transcode/:mediaId', async (request, reply) => {
   let p = plan(media, parseCaps(caps))
   if (p.mode === 'direct' && a === undefined) return serveFile(row.path, request, reply)
   if (p.mode === 'direct') p = { ...p, mode: 'remux' }
-  return serveTranscode(row.path, p, request, reply, row.video_codec, audioIndex)
+  const source = db.prepare('SELECT hdr FROM media WHERE id = ?').get(row.id) as { hdr: number | null } | undefined
+  return serveTranscode(row.path, p, request, reply, row.video_codec, audioIndex, { hdr: source?.hdr })
 })
 
 // ---------------------------------------------------------- subs and art
@@ -274,6 +294,18 @@ app.get('/api/continue', async () => {
   const seen = new Set(cont.map((c) => c.seriesId ?? c.id))
   return [...cont, ...nextUp().filter((n) => !seen.has(n.seriesId ?? n.id))]
 })
+/** One search across titles, people, genres and episodes. */
+app.get('/api/search', async (request) => {
+  const q = String((request.query as { q?: string }).q ?? '').trim()
+  if (q.length < 2) return { titles: [], people: [], genres: [], episodes: [] }
+  const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const needle = fold(q)
+  const [movies, series] = await Promise.all([catalog({ type: 'movie' }), catalog({ type: 'series' })])
+  const titles = [...movies, ...series].filter((i) => fold(i.name).includes(needle)).slice(0, 40)
+  const genres = [...new Set([...movies, ...series].flatMap((i) => i.genres ?? []))].filter((g) => fold(g).includes(needle)).sort()
+  return { titles, people: peopleMatching(q), genres, episodes: episodesMatching(q) }
+})
+
 /** Everything in the library featuring a person (cast, director or creator). */
 app.get('/api/person/:name', async (request) => titlesWithPerson((request.params as { name: string }).name))
 

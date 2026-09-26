@@ -48,6 +48,8 @@ interface MediaRow {
   path: string
   audio_streams?: string | null
   chapters?: string | null
+  bit_depth?: number | null
+  hdr?: number | null
   title: string
   year: number | null
   series_title: string | null
@@ -66,7 +68,7 @@ interface MediaRow {
 }
 
 const COLS = `id, path, title, year, series_title, season, episode, title_key, folder,
-              size, container, duration, width, height, video_codec, audio_codec, probed, audio_streams, chapters`
+              size, container, duration, width, height, video_codec, audio_codec, probed, audio_streams, chapters, bit_depth, hdr`
 
 function rows(sql: string, ...params: unknown[]): MediaRow[] {
   return db.prepare(sql).all(...(params as never[])) as unknown as MediaRow[]
@@ -351,6 +353,69 @@ export function titlesWithPerson(name: string): { person: { name: string; profil
   return { person: { name, profile }, titles }
 }
 
+const selectPeopleJson = db.prepare(`SELECT kind, "cast", crew FROM metadata WHERE miss = 0 AND ("cast" LIKE ? OR crew LIKE ?)`)
+
+/** People whose name contains the query, with how many library titles each is in and a headshot. */
+export function peopleMatching(q: string): { name: string; profile?: string; count: number }[] {
+  const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const needle = fold(q)
+  const like = `%${q}%`
+  // A name matches at the start of any of its words: "hell" finds Hellboy's
+  // cast list by surname, not every Michelle.
+  const matches = (name: string) => fold(name).split(/[\s-]+/).some((w) => w.startsWith(needle)) || fold(name).startsWith(needle)
+  const found = new Map<string, { name: string; profile?: string; count: number }>()
+  for (const md of selectPeopleJson.all(like, like) as unknown as { kind: string; cast: string | null; crew: string | null }[]) {
+    try {
+      for (const c of JSON.parse(md.cast ?? '[]') as { name: string; profile?: string }[]) {
+        if (!matches(c.name)) continue
+        const e = found.get(c.name) ?? { name: c.name, profile: c.profile, count: 0 }
+        e.count++; e.profile = e.profile ?? c.profile; found.set(c.name, e)
+      }
+      for (const name of JSON.parse(md.crew ?? '[]') as string[]) {
+        if (!matches(name)) continue
+        const e = found.get(name) ?? { name, count: 0 }
+        e.count++; found.set(name, e)
+      }
+    } catch {}
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 24)
+}
+
+const selectSeasonEpisodes = db.prepare(`SELECT series_key, season, episodes FROM season_meta WHERE episodes LIKE ?`)
+const selectSeriesName = db.prepare(`SELECT name FROM metadata WHERE key = ? AND miss = 0`)
+const selectEpisodeRow = db.prepare(`SELECT title_key, title, series_title FROM media WHERE kind = 'episode' AND missing = 0 AND series_title = ? AND season = ? AND episode = ?`)
+const selectEpisodesByTitle = db.prepare(`
+  SELECT m.title_key, m.title, m.series_title, m.season, m.episode, COALESCE(md.name, m.series_title) AS show, md.poster
+  FROM media m LEFT JOIN metadata md ON md.key = 'series:' || m.series_title AND md.miss = 0
+  WHERE m.kind = 'episode' AND m.missing = 0 AND m.title LIKE ? LIMIT 30`)
+
+/** Episodes whose title (from TMDb, or the file) contains the query. */
+export function episodesMatching(q: string): { id: string; seriesId: string; show: string; season: number; episode: number; title: string; still?: string; poster?: string }[] {
+  const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const needle = fold(q)
+  const out: { id: string; seriesId: string; show: string; season: number; episode: number; title: string; still?: string; poster?: string }[] = []
+  const seen = new Set<string>()
+  for (const r of selectSeasonEpisodes.all(`%${q}%`) as unknown as { series_key: string; season: number; episodes: string }[]) {
+    const seriesTitle = r.series_key.replace(/^series:/, '')
+    const show = (selectSeriesName.get(r.series_key) as { name: string | null } | undefined)?.name ?? seriesTitle
+    let eps: { episode: number; name?: string; still?: string }[] = []
+    try { eps = JSON.parse(r.episodes) } catch {}
+    for (const e of eps) {
+      if (!e.name || !fold(e.name).includes(needle)) continue
+      const row = selectEpisodeRow.get(seriesTitle, r.season, e.episode) as { title_key: string } | undefined
+      if (!row || seen.has(row.title_key)) continue
+      seen.add(row.title_key)
+      out.push({ id: ids.episode(row.title_key), seriesId: ids.series(show), show, season: r.season, episode: e.episode, title: e.name, still: e.still })
+    }
+  }
+  for (const r of selectEpisodesByTitle.all(`%${q}%`) as unknown as { title_key: string; title: string; series_title: string; season: number; episode: number; show: string; poster: string | null }[]) {
+    if (seen.has(r.title_key) || !fold(r.title).includes(needle) || /^(\d{3,4}p|episode \d+)/i.test(r.title)) continue
+    seen.add(r.title_key)
+    out.push({ id: ids.episode(r.title_key), seriesId: ids.series(r.show), show: r.show, season: r.season, episode: r.episode, title: r.title, poster: r.poster ?? undefined })
+  }
+  return out.slice(0, 30)
+}
+
 /** Human label for an audio track: "Japanese · AAC 2.0", "English · Commentary · AC3 5.1". */
 export function audioLabel(t: { lang?: string; title?: string; codec: string; channels?: number }): string {
   const layout = t.channels === 1 ? 'mono' : t.channels === 2 ? '2.0' : t.channels === 6 ? '5.1' : t.channels === 8 ? '7.1' : t.channels ? `${t.channels}ch` : ''
@@ -370,20 +435,24 @@ function audioTracks(row: MediaRow): AudioTrack[] {
   }
 }
 
-const saveAudioStreams = db.prepare('UPDATE media SET audio_streams = ?, chapters = ? WHERE id = ?')
+const saveAudioStreams = db.prepare('UPDATE media SET audio_streams = ?, chapters = ?, bit_depth = ?, hdr = ? WHERE id = ?')
 
 /**
  * Files indexed before audio tracks and chapters were recorded have none yet;
  * probe them the first time their streams are requested and remember the answer.
  */
 async function ensureAudioStreams(row: MediaRow): Promise<void> {
-  if ((row.audio_streams != null && row.chapters != null) || !row.probed) return
+  if ((row.audio_streams != null && row.chapters != null && row.bit_depth != null) || !row.probed) return
   const result = await probe(row.path)
   const audio = JSON.stringify(result?.audio ?? [])
   const chapters = JSON.stringify(result?.chapters ?? [])
-  saveAudioStreams.run(audio, chapters, row.id)
+  const depth = result?.bitDepth ?? 8
+  const hdr = result?.hdr ? 1 : 0
+  saveAudioStreams.run(audio, chapters, depth, hdr, row.id)
   row.audio_streams = audio
   row.chapters = chapters
+  row.bit_depth = depth
+  row.hdr = hdr
 }
 
 function chaptersOf(row: MediaRow): Stream['chapters'] {
