@@ -338,7 +338,7 @@
       #player.idle { cursor: none; }
 
       #player video { width: 100%; height: 100%; object-fit: contain; background: transparent; }
-      #player video::cue { font-size: 1.15em; background: rgba(0,0,0,.6); }
+      #player video::cue { font-size: var(--cue-size, 1.15em); background: var(--cue-bg, rgba(0,0,0,.6)); }
 
       .p-layer {
         position: absolute;
@@ -429,6 +429,12 @@
         display: none; white-space: nowrap;
       }
       .scrub:hover .tip { display: block; }
+      .scrub .marks { position: absolute; left: 0; right: 0; top: 50%; height: 0; pointer-events: none; }
+      .scrub .marks i { position: absolute; top: -5px; width: 3px; height: 10px; margin-left: -1px; background: rgba(255,255,255,.85); border-radius: 1px; }
+      .scrub .preview { position: absolute; bottom: 30px; transform: translateX(-50%); z-index: 3; border-radius: 6px; overflow: hidden; background: #000; box-shadow: 0 6px 24px rgba(0,0,0,.6); border: 2px solid rgba(255,255,255,.85); }
+      .scrub .preview .frame { background-repeat: no-repeat; background-color: #111; }
+      .scrub .preview .label { text-align: center; font-size: 13px; font-weight: 600; padding: 4px 8px; background: rgba(0,0,0,.85); }
+      .scrub .preview[hidden] { display: none; }
 
       .controls { display: flex; align-items: center; gap: 6px; }
       .controls .spacer { flex: 1; }
@@ -602,6 +608,8 @@
               <div class="knob" id="p-knob"></div>
             </div>
             <div class="tip" id="p-tip">0:00</div>
+            <div class="preview" id="p-preview" hidden><div class="frame"></div><div class="label"></div></div>
+            <div class="marks" id="p-marks"></div>
           </div>
 
           <div class="controls">

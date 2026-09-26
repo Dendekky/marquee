@@ -46,6 +46,7 @@ interface MediaRow {
   id: number
   path: string
   audio_streams?: string | null
+  chapters?: string | null
   title: string
   year: number | null
   series_title: string | null
@@ -64,7 +65,7 @@ interface MediaRow {
 }
 
 const COLS = `id, path, title, year, series_title, season, episode, title_key, folder,
-              size, container, duration, width, height, video_codec, audio_codec, probed, audio_streams`
+              size, container, duration, width, height, video_codec, audio_codec, probed, audio_streams, chapters`
 
 function rows(sql: string, ...params: unknown[]): MediaRow[] {
   return db.prepare(sql).all(...(params as never[])) as unknown as MediaRow[]
@@ -293,18 +294,32 @@ function audioTracks(row: MediaRow): AudioTrack[] {
   }
 }
 
-const saveAudioStreams = db.prepare('UPDATE media SET audio_streams = ? WHERE id = ?')
+const saveAudioStreams = db.prepare('UPDATE media SET audio_streams = ?, chapters = ? WHERE id = ?')
 
 /**
- * Files indexed before audio tracks were recorded have no list yet; probe
- * them the first time their streams are requested and remember the answer.
+ * Files indexed before audio tracks and chapters were recorded have none yet;
+ * probe them the first time their streams are requested and remember the answer.
  */
 async function ensureAudioStreams(row: MediaRow): Promise<void> {
-  if (row.audio_streams != null || !row.probed) return
+  if ((row.audio_streams != null && row.chapters != null) || !row.probed) return
   const result = await probe(row.path)
-  const json = JSON.stringify(result?.audio ?? [])
-  saveAudioStreams.run(json, row.id)
-  row.audio_streams = json
+  const audio = JSON.stringify(result?.audio ?? [])
+  const chapters = JSON.stringify(result?.chapters ?? [])
+  saveAudioStreams.run(audio, chapters, row.id)
+  row.audio_streams = audio
+  row.chapters = chapters
+}
+
+function chaptersOf(row: MediaRow): Stream['chapters'] {
+  if (!row.chapters) return undefined
+  try {
+    const list = JSON.parse(row.chapters) as { start: number; end: number; title?: string }[]
+    // Muxers that have no names to give write the start time as the title.
+    const named = list.map((c, i) => ({ ...c, title: !c.title || /^\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?$/.test(c.title) ? `Chapter ${i + 1}` : c.title }))
+    return named.length > 1 ? named : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
@@ -327,6 +342,7 @@ function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
     url: p.mode === 'direct' ? `/api/stream/${row.id}` : `/api/transcode/${row.id}${capsQuery}`,
     audio: audio.length > 1 ? audio : undefined,
     trackUrl: audio.length > 1 ? `/api/transcode/${row.id}${capsQuery || '?'}` : undefined,
+    chapters: chaptersOf(row),
     priority: 100 + (row.height ?? 0) / 100,
     seekable: p.mode === 'direct',
     subtitles: subtitlesFor(row.id),

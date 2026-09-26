@@ -13,6 +13,7 @@ import { detectHwaccel, ffmpegAvailable } from './stream/detect.ts'
 import { serveFile } from './stream/direct.ts'
 import { serveTranscode } from './stream/transcode.ts'
 import { keyframeBefore } from './stream/seek.ts'
+import { trickplay, trickplaySheet } from './stream/trickplay.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching, nextUp } from './sources/continue.ts'
@@ -106,6 +107,30 @@ app.get('/api/seekpoint/:mediaId', async (request, reply) => {
   const t = Number((request.query as { t?: string }).t ?? 0)
   const at = await keyframeBefore(row.path, Number.isFinite(t) ? t : 0)
   return { t: at, requested: t }
+})
+
+// The thumbnail cache is keyed by size and mtime, which the in-memory row cache does not carry.
+const trickRow = db.prepare('SELECT id, path, size, mtime, duration, width, height FROM media WHERE id = ? AND missing = 0')
+
+/** Scrub thumbnails: the manifest (or {pending:true} while they are being made) and the sheets. */
+app.get('/api/trick/:mediaId', async (request, reply) => {
+  const { mediaId } = request.params as { mediaId: string }
+  const row = trickRow.get(Number(mediaId)) as { id: number; path: string; size: number; mtime: number; duration: number | null; width: number | null; height: number | null } | undefined
+  if (!row) return reply.code(404).send({ error: 'Unknown media' })
+  const result = await trickplay(row)
+  if ('pending' in result) return reply.code(202).send(result)
+  reply.header('Cache-Control', 'public, max-age=86400')
+  return result
+})
+app.get('/api/trick/:mediaId/:n', async (request, reply) => {
+  const { mediaId, n } = request.params as { mediaId: string; n: string }
+  const row = trickRow.get(Number(mediaId)) as { id: number; size: number; mtime: number } | undefined
+  if (!row) return reply.code(404).send({ error: 'Unknown media' })
+  const buf = await trickplaySheet(row, Number(n))
+  if (!buf) return reply.code(404).send({ error: 'No such sheet' })
+  reply.header('Content-Type', 'image/jpeg')
+  reply.header('Cache-Control', 'public, max-age=31536000, immutable')
+  return reply.send(buf)
 })
 
 app.get('/api/transcode/:mediaId', async (request, reply) => {

@@ -118,6 +118,8 @@ export interface Stream {
   audio?: AudioTrack[]
   /** Base URL of the transcode route, to which `&a=<ix>` selects a track. */
   trackUrl?: string
+  /** Chapter marks from the container, when it has any. */
+  chapters?: { start: number; end: number; title?: string }[]
   /** Subtitle tracks available for this particular file. */
   subtitles?: SubtitleTrack[]
   /**

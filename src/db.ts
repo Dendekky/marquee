@@ -121,6 +121,7 @@ addColumn('metadata', 'details_at', 'INTEGER')
 // Every audio track of a file as JSON, for the player's audio menu. NULL until
 // probed by code that knows about it; filled in on demand after that.
 addColumn('media', 'audio_streams', 'TEXT')
+addColumn('media', 'chapters', 'TEXT')
 
 // "My List": works the viewer wants to get to, keyed by work id ("local:movie:…").
 db.exec(`

@@ -167,6 +167,20 @@ function castRow(cast) {
 /** Where cues that can no longer occur are moved to: a thousand hours in. */
 const PARKED = 3_600_000
 
+const CUE_SIZES = [['small', 'Small', '0.9em'], ['medium', 'Medium', '1.15em'], ['large', 'Large', '1.5em'], ['xl', 'Extra large', '1.9em']]
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
+
+/** Subtitle appearance is a device preference; apply it through CSS variables. */
+function applyCueStyle() {
+  let size = 'medium', bg = 'on'
+  try { size = localStorage.getItem('marquee.cue.size') || size; bg = localStorage.getItem('marquee.cue.bg') || bg } catch {}
+  const entry = CUE_SIZES.find(([k]) => k === size) ?? CUE_SIZES[1]
+  document.documentElement.style.setProperty('--cue-size', entry[2])
+  document.documentElement.style.setProperty('--cue-bg', bg === 'off' ? 'transparent' : 'rgba(0,0,0,.6)')
+  return { size: entry, bg }
+}
+applyCueStyle()
+
 /** "Today", "Yesterday", "3 days ago", then a short date. */
 function fmtArrived(ms) {
   const days = Math.floor((Date.now() - ms) / 86_400_000)
@@ -684,6 +698,9 @@ class Player {
     document.body.style.overflow = 'hidden'
     history.pushState({ player: true }, '')
 
+    this.video.playbackRate = 1
+    this.renderChapters()
+    this.loadTrickplay()
     this.load(startAt)
     this.wake()
     this.root.focus()
@@ -691,6 +708,9 @@ class Player {
 
   close() {
     clearTimeout(this.seekTimer)
+    clearTimeout(this.trickTimer)
+    this.trick = null
+    this.hidePreview()
     this.save(true)
     this.pendingSeek = null
     this.video.pause()
@@ -812,6 +832,79 @@ class Player {
     }
     this.render()
     this.flash(direction)
+    // Where the seek will land, shown for a moment above the scrubber.
+    this.showPreview(to)
+    clearTimeout(this.previewTimer)
+    this.previewTimer = setTimeout(() => this.hidePreview(), 1800)
+  }
+
+  // ---- chapters and scrub thumbnails
+
+  chapterSkip(dir) {
+    const list = this.stream?.chapters
+    if (!list?.length) { this.skip(dir * 60); return }
+    const t = this.time()
+    const target = dir > 0
+      ? list.find((c) => c.start > t + 1)
+      : [...list].reverse().find((c) => c.start < t - 3)
+    this.seek(target ? target.start : dir > 0 ? this.duration() - 0.5 : 0)
+    if (target?.title) this.toast(target.title)
+  }
+
+  renderChapters() {
+    const marks = $('p-marks')
+    marks.innerHTML = ''
+    const dur = this.duration()
+    if (!dur) return
+    for (const c of this.stream?.chapters ?? []) {
+      if (c.start <= 0) continue
+      marks.insertAdjacentHTML('beforeend', `<i style="left:${(c.start / dur) * 100}%"></i>`)
+    }
+  }
+
+  /** Fetch the thumbnail manifest; while the server is still building it, ask again later. */
+  loadTrickplay() {
+    clearTimeout(this.trickTimer)
+    this.trick = null
+    const mediaId = this.stream?.mediaId
+    if (!mediaId) return
+    const attempt = (n) => {
+      fetch(`/api/trick/${mediaId}`).then(async (r) => {
+        if (r.status === 202) { if (n < 12) this.trickTimer = setTimeout(() => attempt(n + 1), 10_000); return }
+        if (!r.ok) return
+        const m = await r.json()
+        if (this.stream?.mediaId === mediaId) this.trick = { ...m, mediaId }
+      }).catch(() => {})
+    }
+    attempt(0)
+  }
+
+  showPreview(t) {
+    const box = $('p-preview')
+    const dur = this.duration()
+    if (!this.trick || !dur) { box.hidden = true; return }
+    const m = this.trick
+    const ix = Math.max(0, Math.min(m.count - 1, Math.floor(t / m.interval)))
+    const per = m.cols * m.rows
+    const sheet = Math.floor(ix / per)
+    const cell = ix % per
+    const frame = box.querySelector('.frame')
+    frame.style.width = `${m.width}px`
+    frame.style.height = `${m.height}px`
+    frame.style.backgroundImage = `url("/api/trick/${m.mediaId}/${sheet}")`
+    frame.style.backgroundPosition = `-${(cell % m.cols) * m.width}px -${Math.floor(cell / m.cols) * m.height}px`
+    const chapter = this.stream?.chapters?.find((c) => t >= c.start && t < c.end)
+    box.querySelector('.label').textContent = chapter?.title ? `${fmtTime(t)} · ${chapter.title}` : fmtTime(t)
+    // Keep it inside the scrubber: centre on the knob, clamp at the edges.
+    const scrub = $('scrub').getBoundingClientRect()
+    const half = (m.width + 4) / 2
+    const x = Math.max(half, Math.min(scrub.width - half, (t / dur) * scrub.width))
+    box.style.left = `${x}px`
+    box.hidden = false
+  }
+
+  hidePreview() {
+    $('p-preview').hidden = true
   }
 
   skip(delta) {
@@ -1062,6 +1155,27 @@ class Player {
       ;(this.stream.subtitles ?? []).forEach((t, i) => add(t.label, i))
       if (this.activeTrack >= 0) menu.append(this.syncControls())
 
+      // Appearance: size cycles, background toggles; both remembered on the device.
+      const look = applyCueStyle()
+      const sizeBtn = document.createElement('button')
+      sizeBtn.className = 'find'
+      sizeBtn.textContent = `Text size: ${look.size[1]}`
+      sizeBtn.addEventListener('click', () => {
+        const ix = CUE_SIZES.findIndex(([k]) => k === look.size[0])
+        try { localStorage.setItem('marquee.cue.size', CUE_SIZES[(ix + 1) % CUE_SIZES.length][0]) } catch {}
+        applyCueStyle(); this.openMenu('cc'); this.openMenu('cc'); sizeBtn.focus()
+        menu.querySelectorAll('button.find')[0]?.focus()
+      })
+      const bgBtn = document.createElement('button')
+      bgBtn.className = 'find'
+      bgBtn.textContent = `Background: ${look.bg === 'off' ? 'Off' : 'On'}`
+      bgBtn.addEventListener('click', () => {
+        try { localStorage.setItem('marquee.cue.bg', look.bg === 'off' ? 'on' : 'off') } catch {}
+        applyCueStyle(); this.openMenu('cc'); this.openMenu('cc')
+        menu.querySelectorAll('button.find')[1]?.focus()
+      })
+      menu.append(sizeBtn, bgBtn)
+
       if (this.stream.mediaId) {
         const find = document.createElement('button')
         find.className = 'find'
@@ -1092,6 +1206,27 @@ class Player {
         b.ariaChecked = String(s === base)
         b.addEventListener('click', () => { this.switchStream(this.withAudio(s, this.audioIx())); menu.classList.remove('open'); $('p-settings').focus() })
         menu.append(b)
+      }
+      const speed = document.createElement('button')
+      speed.className = 'find'
+      speed.textContent = `Speed: ${this.video.playbackRate}×`
+      speed.addEventListener('click', () => {
+        const ix = SPEEDS.indexOf(this.video.playbackRate)
+        this.video.playbackRate = SPEEDS[(ix + 1) % SPEEDS.length]
+        speed.textContent = `Speed: ${this.video.playbackRate}×`
+        this.toast(`Speed ${this.video.playbackRate}×`)
+      })
+      menu.append(speed)
+      if (this.stream.chapters?.length) {
+        menu.insertAdjacentHTML('beforeend', '<h5 style="margin-top:10px">Chapters</h5>')
+        const now = this.time()
+        for (const c of this.stream.chapters) {
+          const b = document.createElement('button')
+          b.textContent = `${fmtTime(c.start)}  ${c.title ?? ''}`
+          b.ariaChecked = String(now >= c.start && now < c.end)
+          b.addEventListener('click', () => { this.seek(c.start); menu.classList.remove('open'); $('p-settings').focus() })
+          menu.append(b)
+        }
       }
     }
 
@@ -1189,6 +1324,7 @@ class Player {
     }
 
     $('p-play').innerHTML = this.video.paused ? ICON.play : ICON.pause
+    if (dur && !this.marksFor || this.marksFor !== `${this.stream?.mediaId}:${Math.round(dur)}`) { this.marksFor = `${this.stream?.mediaId}:${Math.round(dur)}`; this.renderChapters() }
 
     // Offer the next episode as the end approaches.
     if (this.next && dur && dur - t < 30 && dur - t > 0) $('p-nextup').classList.add('show')
@@ -1308,11 +1444,13 @@ class Player {
     }
     let dragging = false
 
+    scrub.addEventListener('mouseleave', () => this.hidePreview())
     scrub.addEventListener('mousemove', (e) => {
       const frac = at(e)
       const tip = $('p-tip')
       tip.style.left = `${frac * 100}%`
       tip.textContent = fmtTime(frac * this.duration())
+      this.showPreview(frac * this.duration())
       if (dragging) {
         $('p-played').style.width = `${frac * 100}%`
         $('p-knob').style.left = `${frac * 100}%`
@@ -1401,6 +1539,9 @@ class Player {
         case 'G': this.nudgeSync({ offset: -0.5 }); break
         case 'H': this.nudgeSync({ offset: 0.5 }); break
         case 'Home': this.seek(0); break
+        // Channel up/down on a TV remote arrive as PageUp/PageDown; . and , on a keyboard.
+        case 'PageUp': case '.': case '>': this.chapterSkip(1); break
+        case 'PageDown': case ',': case '<': this.chapterSkip(-1); break
         default:
           if (/^[0-9]$/.test(e.key)) this.seek((Number(e.key) / 10) * this.duration())
           else handled = false

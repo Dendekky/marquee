@@ -120,7 +120,7 @@ const clearMissing = db.prepare('UPDATE media SET missing = 0 WHERE id = ?')
 
 const applyProbe = db.prepare(`
   UPDATE media SET duration = ?, width = ?, height = ?, video_codec = ?,
-                   audio_codec = ?, container = COALESCE(?, container), audio_streams = ?, probed = 1
+                   audio_codec = ?, container = COALESCE(?, container), audio_streams = ?, chapters = ?, probed = 1
   WHERE id = ?
 `)
 
@@ -417,6 +417,7 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
         result.audioCodec ?? null,
         result.container ?? null,
         JSON.stringify(result.audio),
+        JSON.stringify(result.chapters),
         item.id,
       )
       stats.probed++

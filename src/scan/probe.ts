@@ -23,6 +23,7 @@ export interface ProbeResult {
   container?: string
   subtitles: EmbeddedSubtitle[]
   audio: AudioStream[]
+  chapters: Chapter[]
 }
 
 /** One audio track, as the player's audio menu will list it. */
@@ -53,6 +54,13 @@ const TEXT_SUBTITLE = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvt
 interface FfprobeOutput {
   format?: { duration?: string; format_name?: string }
   streams?: FfprobeStream[]
+  chapters?: { start_time?: string; end_time?: string; tags?: Record<string, string> }[]
+}
+
+export interface Chapter {
+  start: number
+  end: number
+  title?: string
 }
 
 /**
@@ -69,6 +77,7 @@ export async function probe(path: string): Promise<ProbeResult | null> {
         '-print_format', 'json',
         '-show_format',
         '-show_streams',
+        '-show_chapters',
         path,
       ],
       { maxBuffer: 8 * 1024 * 1024, windowsHide: true },
@@ -135,6 +144,9 @@ export async function probe(path: string): Promise<ProbeResult | null> {
       container: data.format?.format_name?.split(',')[0],
       subtitles,
       audio: audioList,
+      chapters: (data.chapters ?? [])
+        .map((c, i) => ({ start: Number(c.start_time), end: Number(c.end_time), title: (c.tags?.title ?? c.tags?.TITLE)?.trim() || `Chapter ${i + 1}` }))
+        .filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end)),
     }
   } catch {
     return null

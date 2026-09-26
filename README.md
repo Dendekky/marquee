@@ -215,6 +215,19 @@ show a tick when watched and a bar when part-way; episode rows do the same.
 Routes: `POST /api/watched/:id {watched}`, `PUT|DELETE /api/list/:id`,
 `GET /api/list`.
 
+## Player extras
+
+- **Subtitle appearance**: text size (four steps) and background on/off in
+  the subtitle menu, remembered per device.
+- **Playback speed** (0.75× to 2×) in the settings menu, reset on each open.
+- **Chapters** from the container are marks on the scrubber, a list in the
+  settings menu, and skip targets for the remote's channel keys (PageUp /
+  PageDown; `.` and `,` on a keyboard). Files without chapters skip a minute.
+- **Scrub thumbnails**: the first play of a file starts a background ffmpeg
+  pass that samples a keyframe every 10 s into 10×10 JPEG sheets under
+  `data/trick/` (`src/stream/trickplay.ts`); once built, hovering the scrubber
+  or seeking with the remote shows the frame where the seek will land.
+
 ## Continue Watching and Next Up
 
 The home row mixes two things, as the streaming apps do: films and episodes
