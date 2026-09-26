@@ -1,4 +1,7 @@
 import { db } from '../db.ts'
+import { pickNextEpisode, progressMapFor, episodeTitle } from './continue.ts'
+import { probe } from '../scan/probe.ts'
+import { languageName } from '../scan/subtitles.ts'
 import { cleanFolderName } from '../scan/parse.ts'
 import { describeQuality, parseCaps, plan, type Capabilities } from '../stream/compat.ts'
 import type {
@@ -11,6 +14,7 @@ import type {
   StreamOptions,
   SubtitleTrack,
   Video,
+  AudioTrack,
 } from './types.ts'
 
 export const SOURCE_ID = 'local'
@@ -40,6 +44,7 @@ export const ids = {
 interface MediaRow {
   id: number
   path: string
+  audio_streams?: string | null
   title: string
   year: number | null
   series_title: string | null
@@ -58,7 +63,7 @@ interface MediaRow {
 }
 
 const COLS = `id, path, title, year, series_title, season, episode, title_key, folder,
-              size, container, duration, width, height, video_codec, audio_codec, probed`
+              size, container, duration, width, height, video_codec, audio_codec, probed, audio_streams`
 
 function rows(sql: string, ...params: unknown[]): MediaRow[] {
   return db.prepare(sql).all(...(params as never[])) as unknown as MediaRow[]
@@ -240,6 +245,39 @@ export function subtitlesFor(mediaId: number): SubtitleTrack[] {
   })
 }
 
+/** Human label for an audio track: "Japanese · AAC 2.0", "English · Commentary · AC3 5.1". */
+export function audioLabel(t: { lang?: string; title?: string; codec: string; channels?: number }): string {
+  const layout = t.channels === 1 ? 'mono' : t.channels === 2 ? '2.0' : t.channels === 6 ? '5.1' : t.channels === 8 ? '7.1' : t.channels ? `${t.channels}ch` : ''
+  const parts = [languageName(t.lang) ?? (t.lang ? t.lang.toUpperCase() : undefined) ?? 'Unknown']
+  if (t.title && !parts[0].toLowerCase().startsWith(t.title.toLowerCase()) && !t.title.toLowerCase().startsWith(parts[0].toLowerCase())) parts.push(t.title)
+  parts.push(`${t.codec.toUpperCase()}${layout ? ' ' + layout : ''}`)
+  return parts.join(' · ')
+}
+
+function audioTracks(row: MediaRow): AudioTrack[] {
+  if (!row.audio_streams) return []
+  try {
+    const list = JSON.parse(row.audio_streams) as { ix: number; codec: string; channels?: number; lang?: string; title?: string; default: boolean }[]
+    return list.map((t) => ({ ix: t.ix, label: audioLabel(t), lang: t.lang, codec: t.codec, channels: t.channels, default: t.default }))
+  } catch {
+    return []
+  }
+}
+
+const saveAudioStreams = db.prepare('UPDATE media SET audio_streams = ? WHERE id = ?')
+
+/**
+ * Files indexed before audio tracks were recorded have no list yet; probe
+ * them the first time their streams are requested and remember the answer.
+ */
+async function ensureAudioStreams(row: MediaRow): Promise<void> {
+  if (row.audio_streams != null || !row.probed) return
+  const result = await probe(row.path)
+  const json = JSON.stringify(result?.audio ?? [])
+  saveAudioStreams.run(json, row.id)
+  row.audio_streams = json
+}
+
 function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
   const p = plan(row, caps)
   const quality = describeQuality(row)
@@ -252,11 +290,14 @@ function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
   // The client's capabilities travel with the URL so the transcode route
   // reaches the same per-stream decision this label was made from.
   const capsQuery = rawCaps ? `?caps=${encodeURIComponent(rawCaps)}` : ''
+  const audio = audioTracks(row)
 
   return {
     sourceId: SOURCE_ID,
     title: quality ? `${quality} · ${prefix}` : prefix,
     url: p.mode === 'direct' ? `/api/stream/${row.id}` : `/api/transcode/${row.id}${capsQuery}`,
+    audio: audio.length > 1 ? audio : undefined,
+    trackUrl: audio.length > 1 ? `/api/transcode/${row.id}${capsQuery || '?'}` : undefined,
     priority: 100 + (row.height ?? 0) / 100,
     seekable: p.mode === 'direct',
     subtitles: subtitlesFor(row.id),
@@ -466,15 +507,28 @@ export const localSource: Source = {
         .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
         .map((r) => ({
           id: ids.episode(r.title_key),
-          title: r.title,
+          title: episodeTitle(r.title, r.episode),
           season: r.season ?? 0,
           episode: r.episode ?? 0,
         }))
+
+      const seriesRows = [...seen.values()]
+      const progress = new Map<number, { position: number; watched: number; updated_at: number }>()
+      for (const title of new Set(seriesRows.map((r) => r.series_title).filter((t): t is string => !!t))) {
+        for (const [k, v] of progressMapFor(title)) progress.set(k, v)
+      }
+      const pick = pickNextEpisode(
+        seriesRows.map((r) => ({ id: r.id, season: r.season, episode: r.episode, duration: r.duration, title: r.title, title_key: r.title_key })),
+        progress,
+      )
 
       return {
         id,
         type: 'series',
         name: parsed.value,
+        nextUp: pick
+          ? { id: ids.episode(pick.row.title_key), season: pick.row.season ?? 0, episode: pick.row.episode ?? 0, title: episodeTitle(pick.row.title, pick.row.episode), position: pick.position, reason: pick.reason }
+          : undefined,
         description: seriesMeta?.overview ?? `${videos.length} episodes`,
         poster: seriesMeta?.poster ?? `/api/thumb/${[...seen.values()][0].id}`,
         background: seriesMeta?.backdrop ?? undefined,
@@ -497,6 +551,7 @@ export const localSource: Source = {
       parsed.value,
     )
     const caps = parseCaps(options.caps)
+    await Promise.all(found.map(ensureAudioStreams))
     return found.sort(byQuality).map((row) => toStream(row, caps, options.caps))
   },
 }

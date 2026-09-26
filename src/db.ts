@@ -118,6 +118,9 @@ addColumn('metadata', 'crew', 'TEXT')
 addColumn('metadata', 'certification', 'TEXT')
 addColumn('metadata', 'votes', 'INTEGER')
 addColumn('metadata', 'details_at', 'INTEGER')
+// Every audio track of a file as JSON, for the player's audio menu. NULL until
+// probed by code that knows about it; filled in on demand after that.
+addColumn('media', 'audio_streams', 'TEXT')
 
 // Subtitle rows must be stable across rescans: timing corrections are keyed
 // by row id, so re-deriving a file's subtitles has to update rows in place

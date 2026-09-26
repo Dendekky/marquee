@@ -50,6 +50,8 @@ export interface Meta extends MetaPreview {
   cast?: { name: string; character?: string; profile?: string }[]
   /** Directors for a film, creators for a show. */
   crew?: string[]
+  /** Series only: the episode to offer on Play, and where in it to start. */
+  nextUp?: { id: string; season: number; episode: number; title: string; position: number; reason: 'resume' | 'next' | 'first' }
   /** Present for series only, ordered by season then episode. */
   videos?: Video[]
   /** Present for collections only: the works inside it. */
@@ -75,6 +77,17 @@ export interface SubtitleTrack {
 }
 
 /** One playable route to an item. Several may exist; the UI lets the user pick. */
+/** One selectable audio track of a stream. */
+export interface AudioTrack {
+  /** Ordinal among the file's audio streams; passed as `a=` to the transcode route. */
+  ix: number
+  label: string
+  lang?: string
+  codec: string
+  channels?: number
+  default: boolean
+}
+
 export interface Stream {
   /** Which source produced this. */
   sourceId: string
@@ -86,6 +99,10 @@ export interface Stream {
   priority?: number
   /** True when the player can seek freely (a local file or a real HTTP range server). */
   seekable?: boolean
+  /** Every audio track, when the file has more than one. */
+  audio?: AudioTrack[]
+  /** Base URL of the transcode route, to which `&a=<ix>` selects a track. */
+  trackUrl?: string
   /** Subtitle tracks available for this particular file. */
   subtitles?: SubtitleTrack[]
   /**

@@ -15,7 +15,7 @@ import { serveTranscode } from './stream/transcode.ts'
 import { keyframeBefore } from './stream/seek.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
-import { continueWatching } from './sources/continue.ts'
+import { continueWatching, nextUp } from './sources/continue.ts'
 import { recentArrivals } from './sources/recent.ts'
 import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
 import { ProviderError } from './subs/providers.ts'
@@ -46,6 +46,7 @@ const mediaById = db.prepare(
 )
 
 interface MediaRow {
+  audio_streams?: string | null
   id: number
   path: string
   container: string | null
@@ -111,10 +112,27 @@ app.get('/api/transcode/:mediaId', async (request, reply) => {
   const row = mediaById.get(Number(mediaId)) as MediaRow | undefined
   if (!row) return reply.code(404).send({ error: 'Unknown media' })
 
-  const { caps } = request.query as { caps?: string }
-  const p = plan(row, parseCaps(caps))
-  if (p.mode === 'direct') return serveFile(row.path, request, reply)
-  return serveTranscode(row.path, p, request, reply, row.video_codec)
+  const { caps, a } = request.query as { caps?: string; a?: string }
+  // `a` picks an audio track; its codec, not the default track's, decides the
+  // plan, and a chosen track can never be served direct (browsers cannot
+  // switch native audio tracks), so it goes through the remux path.
+  let audioIndex = 0
+  let media: typeof row = row
+  // Read the track list fresh: the cached row predates any on-demand probe.
+  const fresh = a !== undefined
+    ? (db.prepare('SELECT audio_streams FROM media WHERE id = ?').get(row.id) as { audio_streams: string | null } | undefined)
+    : undefined
+  if (a !== undefined && fresh?.audio_streams) {
+    try {
+      const tracks = JSON.parse(fresh.audio_streams) as { ix: number; codec: string }[]
+      const track = tracks.find((t) => t.ix === Number(a))
+      if (track) { audioIndex = track.ix; media = { ...row, audio_codec: track.codec } }
+    } catch {}
+  }
+  let p = plan(media, parseCaps(caps))
+  if (p.mode === 'direct' && a === undefined) return serveFile(row.path, request, reply)
+  if (p.mode === 'direct') p = { ...p, mode: 'remux' }
+  return serveTranscode(row.path, p, request, reply, row.video_codec, audioIndex)
 })
 
 // ---------------------------------------------------------- subs and art
@@ -222,7 +240,13 @@ app.post('/api/progress/:mediaId', async (request, reply) => {
  * Partially watched items, most recent first. Each carries enough to reopen
  * the exact file at the exact position without a second round trip.
  */
-app.get('/api/continue', async () => continueWatching())
+// Half-watched films and episodes, then the next episode of shows whose last
+// one was finished -- one row, as the streaming apps do it.
+app.get('/api/continue', async () => {
+  const cont = continueWatching()
+  const seen = new Set(cont.map((c) => c.seriesId ?? c.id))
+  return [...cont, ...nextUp().filter((n) => !seen.has(n.seriesId ?? n.id))]
+})
 app.get('/api/recent', async (request) => {
   const { limit } = request.query as { limit?: string }
   const n = Number(limit)

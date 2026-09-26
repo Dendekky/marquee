@@ -22,12 +22,25 @@ export interface ProbeResult {
   audioCodec?: string
   container?: string
   subtitles: EmbeddedSubtitle[]
+  audio: AudioStream[]
+}
+
+/** One audio track, as the player's audio menu will list it. */
+export interface AudioStream {
+  /** Ordinal among audio streams (ffmpeg's 0:a:N). */
+  ix: number
+  codec: string
+  channels?: number
+  lang?: string
+  title?: string
+  default: boolean
 }
 
 interface FfprobeStream {
   index?: number
   codec_type?: string
   codec_name?: string
+  channels?: number
   width?: number
   height?: number
   disposition?: Record<string, number>
@@ -64,7 +77,24 @@ export async function probe(path: string): Promise<ProbeResult | null> {
     const data = JSON.parse(stdout) as FfprobeOutput
     const streams = data.streams ?? []
     const video = streams.find((s) => s.codec_type === 'video')
-    const audio = streams.find((s) => s.codec_type === 'audio')
+    const audioStreams = streams.filter((s) => s.codec_type === 'audio')
+    // The default track is what plays unless the viewer picks another; with
+    // no disposition flag the first one is.
+    const defaultIx = Math.max(0, audioStreams.findIndex((s) => s.disposition?.default))
+    const audio = audioStreams[defaultIx]
+    const audioList: AudioStream[] = audioStreams.map((s, ix) => {
+      const raw = s.tags?.language ?? s.tags?.LANGUAGE
+      const code = raw && raw !== 'und' ? raw : undefined
+      const name = languageName(code)
+      return {
+        ix,
+        codec: s.codec_name ?? 'unknown',
+        channels: s.channels,
+        lang: isoCode(name) ?? code,
+        title: (s.tags?.title ?? s.tags?.TITLE)?.trim() || undefined,
+        default: ix === defaultIx,
+      }
+    })
     const duration = Number(data.format?.duration)
 
     const subtitles: EmbeddedSubtitle[] = streams
@@ -104,6 +134,7 @@ export async function probe(path: string): Promise<ProbeResult | null> {
       audioCodec: audio?.codec_name,
       container: data.format?.format_name?.split(',')[0],
       subtitles,
+      audio: audioList,
     }
   } catch {
     return null

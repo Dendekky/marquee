@@ -239,10 +239,14 @@ async function home() {
     // Cards in this rail resume directly rather than opening the detail page.
     contRail.querySelectorAll('.card').forEach((el, i) => {
       const r = cont[i]
-      el.querySelector('.poster').insertAdjacentHTML(
-        'beforeend',
-        `<span class="progress-bar"><i style="width:${Math.round((r.position / (r.duration || 1)) * 100)}%"></i></span>`,
-      )
+      if (!r.next) {
+        el.querySelector('.poster').insertAdjacentHTML(
+          'beforeend',
+          `<span class="progress-bar"><i style="width:${Math.round((r.position / (r.duration || 1)) * 100)}%"></i></span>`,
+        )
+      } else {
+        el.querySelector('.poster').insertAdjacentHTML('beforeend', '<span class="badge">Up next</span>')
+      }
       el.addEventListener('click', (e) => {
         e.preventDefault()
         resume(r)
@@ -390,12 +394,18 @@ function renderSeries(meta, actions) {
   const videos = meta.videos ?? []
   const seasons = [...new Set(videos.map((v) => v.season))].sort((a, b) => a - b)
 
-  // Play button: first unwatched-in-progress episode, else episode 1.
+  // Play button: the episode the server says is next -- one left part-way,
+  // else the one after the last finished, else the first unwatched.
   actions.innerHTML = ''
   const playBtn = document.createElement('button')
   playBtn.className = 'btn primary'
-  playBtn.innerHTML = `${ICON.play} Play`
-  playBtn.addEventListener('click', () => playEpisode(meta, videos[0]))
+  const up = meta.nextUp
+  const target = (up && videos.find((v) => v.id === up.id)) ?? videos[0]
+  const tag = up ? `S${up.season}E${up.episode}` : ''
+  playBtn.innerHTML = up?.reason === 'resume'
+    ? `${ICON.play} Resume ${tag} · ${fmtTime(up.position)}`
+    : up?.reason === 'next' ? `${ICON.play} Play next · ${tag}` : `${ICON.play} Play${tag ? ' ' + tag : ''}`
+  playBtn.addEventListener('click', () => target && playEpisode(meta, target))
   actions.append(playBtn)
 
   const section = document.createElement('section')
@@ -494,13 +504,20 @@ async function playEpisode(seriesMeta, video) {
 async function playWork(meta) {
   if (meta.type === 'series') {
     const full = await api(`/api/meta/series/${encodeURIComponent(meta.id)}`)
-    return playEpisode(full, full.videos[0])
+    const target = (full.nextUp && full.videos.find((v) => v.id === full.nextUp.id)) ?? full.videos[0]
+    return playEpisode(full, target)
   }
   const streams = await api(streamsUrl('movie', meta.id))
   if (streams.length) player.open(streams[0], meta, { streams })
 }
 
 async function resume(entry) {
+  if (entry.type === 'series' && entry.seriesId) {
+    // Through the episode path, so the next episode queues up after this one.
+    const full = await api(`/api/meta/series/${encodeURIComponent(entry.seriesId)}`).catch(() => null)
+    const video = full?.videos?.find((v) => v.id === entry.id)
+    if (full && video) return playEpisode(full, video)
+  }
   const type = entry.type === 'series' ? 'series' : 'movie'
   const streams = await api(streamsUrl(type, entry.id))
   const stream = streams.find((s) => s.mediaId === entry.mediaId) ?? streams[0]
@@ -526,8 +543,9 @@ class Player {
   // ---- lifecycle
 
   open(stream, meta, { startAt = 0, subtitle = '', streams = [], next = null } = {}) {
-    this.stream = stream
+    this.baseStream = stream
     this.meta = meta
+    this.stream = this.preferredAudio(stream, meta)
     this.streams = streams
     this.next = next
     this.activeTrack = -1
@@ -596,8 +614,51 @@ class Player {
 
   switchStream(stream) {
     const t = this.time()
+    this.baseStream = stream.baseStream ?? stream
     this.stream = stream
     this.load(t)
+  }
+
+  // ---- audio tracks
+
+  /** The track currently in play, by ordinal; the default one when none was chosen. */
+  audioIx() {
+    if (this.stream?.audioIx !== undefined) return this.stream.audioIx
+    const base = this.baseStream ?? this.stream
+    return base?.audio?.find((t) => t.default)?.ix ?? 0
+  }
+
+  /**
+   * A copy of `stream` that plays audio track `ix`. Anything but the default
+   * track has to go through the transcode route (a browser cannot switch the
+   * native tracks of a file it plays direct), so such a stream is never
+   * seekable in place.
+   */
+  withAudio(stream, ix) {
+    const base = stream.baseStream ?? stream
+    const def = base.audio?.find((t) => t.default)?.ix ?? 0
+    if (!base.trackUrl || ix === def) return base
+    const join = base.trackUrl.endsWith('?') ? '' : '&'
+    return { ...base, url: `${base.trackUrl}${join}a=${ix}`, seekable: false, audioIx: ix, baseStream: base }
+  }
+
+  selectAudio(track) {
+    const base = this.baseStream ?? this.stream
+    // Remembered per title, so an anime picked in Japanese stays in Japanese
+    // next episode, next season, next device.
+    try { localStorage.setItem(`marquee.audio:${this.meta?.name ?? ''}`, track.lang ?? String(track.ix)) } catch {}
+    this.switchStream(this.withAudio(base, track.ix))
+    this.toast(`Audio: ${track.label}`)
+  }
+
+  /** Apply a remembered language choice to a freshly opened stream. */
+  preferredAudio(stream, meta) {
+    if (!stream.audio || stream.audio.length < 2) return stream
+    let want = null
+    try { want = localStorage.getItem(`marquee.audio:${meta?.name ?? ''}`) } catch {}
+    if (!want) return stream
+    const track = stream.audio.find((t) => t.lang === want) ?? stream.audio.find((t) => String(t.ix) === want)
+    return track ? this.withAudio(stream, track.ix) : stream
   }
 
   // ---- time model
@@ -889,12 +950,25 @@ class Player {
     }
 
     if (kind === 'quality') {
-      menu.innerHTML = '<h5>Version</h5>'
-      for (const s of this.streams.length ? this.streams : [this.stream]) {
+      const base = this.baseStream ?? this.stream
+      if (base.audio?.length > 1) {
+        menu.innerHTML = '<h5>Audio</h5>'
+        for (const t of base.audio) {
+          const b = document.createElement('button')
+          b.textContent = t.label
+          b.ariaChecked = String(t.ix === this.audioIx())
+          b.addEventListener('click', () => { this.selectAudio(t); menu.classList.remove('open'); $('p-settings').focus() })
+          menu.append(b)
+        }
+        menu.insertAdjacentHTML('beforeend', '<h5 style="margin-top:10px">Version</h5>')
+      } else {
+        menu.innerHTML = '<h5>Version</h5>'
+      }
+      for (const s of this.streams.length ? this.streams : [base]) {
         const b = document.createElement('button')
         b.textContent = s.title
-        b.ariaChecked = String(s === this.stream)
-        b.addEventListener('click', () => { this.switchStream(s); menu.classList.remove('open'); $('p-settings').focus() })
+        b.ariaChecked = String(s === base)
+        b.addEventListener('click', () => { this.switchStream(this.withAudio(s, this.audioIx())); menu.classList.remove('open'); $('p-settings').focus() })
         menu.append(b)
       }
     }

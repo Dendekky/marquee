@@ -198,6 +198,37 @@ scan while one is running queues a single catch-up pass. Only new or changed
 files are probed, so a pass over an unchanged library is a few seconds of
 directory listing.
 
+## Continue Watching and Next Up
+
+The home row mixes two things, as the streaming apps do: films and episodes
+left part-way (30 s in to 95% through), and for any show whose most recent
+episode was finished (the end reached, or past 90%), the episode after it,
+marked *Up next*. The series page's Play button follows the same rule
+(`pickNextEpisode` in `src/sources/continue.ts`): resume the episode you were
+in, else play the one after the last you finished, else the first you have
+not. Everything is derived from `progress` at request time; nothing is stored
+that could go stale.
+
+## Audio tracks
+
+Files with several audio tracks (dual-audio anime, commentaries) list them in
+the player's settings menu, labelled by language, title and format
+("Japanese · AAC 2.0"). Choosing one reopens the stream at the same position
+with that track (`&a=<n>` on the transcode route; a chosen track always goes
+through ffmpeg, since a browser cannot switch the native tracks of a file it
+plays direct). The choice is remembered per title on that device, so a show
+picked in Japanese stays in Japanese. Tracks are recorded at probe time; files
+indexed before this existed are probed once, on demand, when first opened.
+
+## Renames and moves
+
+A file that disappears from one path and reappears at another with the same
+size and modification time is recognised as the same file (`selectTwin` in
+`src/scan/scanner.ts`): its row is re-pointed rather than replaced, so watch
+history, subtitle timing corrections and its arrival date survive a folder
+rename or a tidy-up. `npm run tidy` does the same for films sitting loose in a
+library root, moving them into `Title (Year)/` folders.
+
 ## Subtitles
 
 Both sidecar files (`Movie.en.srt`, a `Subs/` folder) and subtitle streams

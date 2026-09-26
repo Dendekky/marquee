@@ -1,6 +1,6 @@
 import { readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join, extname, basename, parse } from 'node:path'
+import { join, extname, basename, parse, dirname, relative } from 'node:path'
 import { config, type Library } from '../config.ts'
 import { db, episodeKey, titleKey } from '../db.ts'
 import { cleanFolderName, numericSuffix, parseName } from './parse.ts'
@@ -23,6 +23,8 @@ export interface ScanStats {
   skippedOffline: string[]
   found: number
   added: number
+  /** Files recognised at a new path by size and mtime: history kept. */
+  moved: number
   updated: number
   markedMissing: number
   probed: number
@@ -118,9 +120,24 @@ const clearMissing = db.prepare('UPDATE media SET missing = 0 WHERE id = ?')
 
 const applyProbe = db.prepare(`
   UPDATE media SET duration = ?, width = ?, height = ?, video_codec = ?,
-                   audio_codec = ?, container = COALESCE(?, container), probed = 1
+                   audio_codec = ?, container = COALESCE(?, container), audio_streams = ?, probed = 1
   WHERE id = ?
 `)
+
+// A file that vanished from one path and appeared at another with the same
+// size and mtime is the same file, renamed or moved. Keeping its row keeps its
+// watch history, subtitle timing and arrival date; a fresh row would call it
+// a brand-new, never-watched title.
+const selectTwin = db.prepare(
+  'SELECT id, path FROM media WHERE library = ? AND size = ? AND mtime = ? AND path <> ?',
+)
+const adoptMedia = db.prepare(`
+  UPDATE media SET path = ?, kind = ?, title = ?, year = ?, series_title = ?, season = ?, episode = ?,
+                   title_key = ?, folder = ?, missing = 0
+  WHERE id = ?
+`)
+const selectSidecarsOf = db.prepare('SELECT id, path FROM subtitle WHERE media_id = ? AND path IS NOT NULL')
+const moveSidecar = db.prepare('UPDATE subtitle SET path = ? WHERE id = ?')
 
 
 const promoteToEpisode = db.prepare(`
@@ -226,6 +243,7 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
     skippedOffline: [],
     found: 0,
     added: 0,
+    moved: 0,
     updated: 0,
     markedMissing: 0,
     probed: 0,
@@ -293,6 +311,25 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
         parsed.kind === 'episode'
           ? episodeKey(parsed.seriesTitle ?? 'unknown', parsed.season ?? 0, parsed.episode ?? 0)
           : titleKey(parsed.title, parsed.year)
+
+      const twin = (selectTwin.all(lib.name, size, mtime, path) as { id: number; path: string }[])
+        .find((t) => !existsSync(t.path))
+      if (twin) {
+        adoptMedia.run(
+          path, parsed.kind, parsed.title, parsed.year ?? null, parsed.seriesTitle ?? null,
+          parsed.season ?? null, parsed.episode ?? null, key, topFolder(lib.path, path), twin.id,
+        )
+        // Sidecars that moved along with it keep their rows (and timing fixes).
+        const oldDir = dirname(twin.path)
+        const newDir = dirname(path)
+        for (const s of selectSidecarsOf.all(twin.id) as { id: number; path: string }[]) {
+          const candidate = join(newDir, relative(oldDir, s.path))
+          if (candidate !== s.path && existsSync(candidate)) moveSidecar.run(candidate, s.id)
+        }
+        stats.moved++
+        toProbe.push({ id: twin.id, path, probe: options.reprobe ?? false })
+        continue
+      }
 
       const result = insertMedia.run(
         path,
@@ -379,6 +416,7 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
         result.videoCodec ?? null,
         result.audioCodec ?? null,
         result.container ?? null,
+        JSON.stringify(result.audio),
         item.id,
       )
       stats.probed++

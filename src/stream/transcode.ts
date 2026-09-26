@@ -75,6 +75,7 @@ export function buildArgs(
   seek: number,
   videoCodec?: string | null,
   variant: string = 'default',
+  audioIndex: number = 0,
 ): string[] {
   const args: string[] = ['-hide_banner', '-loglevel', 'error']
 
@@ -87,7 +88,7 @@ export function buildArgs(
   // Take the first video and audio stream only. Many rips carry several audio
   // tracks and a dozen subtitle tracks; muxing them all into a fragmented MP4
   // either fails outright or confuses browser players.
-  args.push('-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn')
+  args.push('-map', '0:v:0', '-map', `0:a:${audioIndex}?`, '-sn', '-dn')
 
   // Each stream is copied or re-encoded on its own merits: copying H.264 while
   // converting an AC-3 track costs a fraction of re-encoding the picture.
@@ -156,11 +157,12 @@ export async function serveTranscode(
   request: FastifyRequest,
   reply: FastifyReply,
   videoCodec?: string | null,
+  audioIndex: number = 0,
 ): Promise<void> {
   const q = request.query as { t?: string; x?: string }
   const seek = Number(q.t ?? 0)
   const variant = q.x && q.x in MUX_VARIANTS ? q.x : 'default'
-  const args = buildArgs(path, plan, Number.isFinite(seek) && seek > 0 ? seek : 0, videoCodec, variant)
+  const args = buildArgs(path, plan, Number.isFinite(seek) && seek > 0 ? seek : 0, videoCodec, variant, audioIndex)
 
   let child: ChildProcessWithoutNullStreams
   try {
@@ -200,7 +202,7 @@ export async function serveTranscode(
     }
   })
 
-  request.log.info({ mode: plan.mode, video: plan.video, audio: plan.audio, format: outputFormat(plan, variant), seek, variant }, 'transcode start')
+  request.log.info({ mode: plan.mode, video: plan.video, audio: plan.audio, format: outputFormat(plan, variant), seek, variant, audioIndex }, 'transcode start')
 
   reply.header('Content-Type', outputMime(plan, variant))
   reply.header('Cache-Control', 'no-store')
