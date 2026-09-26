@@ -114,7 +114,17 @@ export function buildArgs(
 
   if (format === 'mpegts') {
     // Transport stream: every packet is self-delimiting, nothing to fragment.
-    // ffmpeg inserts the Annex B bitstream filters for H.264/HEVC itself.
+    // The Annex B conversion for copied H.264/HEVC is requested explicitly.
+    // ffmpeg would insert it itself, but decides by sniffing the first packet;
+    // some web rips store their first keyframe with raw start codes and the
+    // rest with length prefixes, and that first packet fools the sniff, so the
+    // whole first GOP goes out unconverted and the TV never gets a first
+    // frame. The filter passes genuinely Annex B input through untouched.
+    if (plan.video === 'copy') {
+      const codec = videoCodec?.toLowerCase()
+      if (codec === 'h264') args.push('-bsf:v', 'h264_mp4toannexb')
+      else if (codec === 'hevc') args.push('-bsf:v', 'hevc_mp4toannexb')
+    }
     // No mux delay: timestamps start at zero rather than the muxer's default
     // 1.4 s, so the player's clock lines up with the seek point exactly.
     args.push('-muxdelay', '0', '-muxpreload', '0', '-flush_packets', '1', '-f', 'mpegts', 'pipe:1')
