@@ -1,6 +1,7 @@
 import { db } from '../db.ts'
 import { pickNextEpisode, progressMapFor, episodeTitle } from './continue.ts'
 import { finishedIds, partialProgress, watchlistIds } from './marks.ts'
+import { seasonMeta } from '../meta/seasons.ts'
 import { probe } from '../scan/probe.ts'
 import { languageName } from '../scan/subtitles.ts'
 import { cleanFolderName } from '../scan/parse.ts'
@@ -163,7 +164,7 @@ interface MetadataRow {
 }
 
 const META_COLS = 'key, tmdb_id, name, year, overview, poster, backdrop, rating, genres'
-const DETAIL_COLS = `${META_COLS}, votes, certification, tagline, "cast", crew`
+const DETAIL_COLS = `${META_COLS}, votes, certification, tagline, "cast", crew, similar`
 
 /** All metadata in one query, to avoid a lookup per card. */
 function metadataMap(): Map<string, MetadataRow> {
@@ -273,6 +274,81 @@ export function subtitlesFor(mediaId: number): SubtitleTrack[] {
       rate: s.rate,
     }
   })
+}
+
+// ---- "More like this" and people, resolved against what the library holds
+
+const selectByTmdb = db.prepare(
+  `SELECT md.key, md.kind, md.tmdb_id, md.name, md.year, md.poster, md.rating, md.genres FROM metadata md WHERE md.miss = 0 AND md.tmdb_id IS NOT NULL`,
+)
+const movieKeyPresent = db.prepare(`SELECT 1 FROM media WHERE kind = 'movie' AND missing = 0 AND title_key = ? LIMIT 1`)
+const seriesNamePresent = db.prepare(`
+  SELECT 1 FROM media m LEFT JOIN metadata md ON md.key = 'series:' || m.series_title AND md.miss = 0
+  WHERE m.kind = 'episode' AND m.missing = 0 AND COALESCE(md.name, m.series_title) = ? LIMIT 1`)
+
+interface MetaLite { key: string; kind: string; tmdb_id: number; name: string | null; year: number | null; poster: string | null; rating: number | null; genres: string | null }
+
+/** A catalog card for a metadata row, if the library actually holds that title. */
+function previewFor(md: MetaLite): MetaPreview | null {
+  if (md.kind === 'movie') {
+    if (!movieKeyPresent.get(md.key)) return null
+    return { id: ids.movie(md.key), type: 'movie', name: md.name ?? md.key, year: md.year ?? undefined, poster: md.poster ?? undefined, rating: md.rating ?? undefined, genres: md.genres ? md.genres.split(', ') : undefined }
+  }
+  const name = md.name ?? md.key.replace(/^series:/, '')
+  if (!seriesNamePresent.get(name)) return null
+  return { id: ids.series(name), type: 'series', name, year: md.year ?? undefined, poster: md.poster ?? undefined, rating: md.rating ?? undefined, genres: md.genres ? md.genres.split(', ') : undefined }
+}
+
+/** Library titles among a list of TMDb ids, in the given order. */
+function similarInLibrary(json: string | null | undefined, exceptKey: string): MetaPreview[] {
+  if (!json) return []
+  let wanted: number[]
+  try { wanted = JSON.parse(json) as number[] } catch { return [] }
+  if (wanted.length === 0) return []
+  const byId = new Map<number, MetaLite[]>()
+  for (const md of selectByTmdb.all() as unknown as MetaLite[]) {
+    if (md.key === exceptKey) continue
+    const list = byId.get(md.tmdb_id) ?? []
+    list.push(md)
+    byId.set(md.tmdb_id, list)
+  }
+  const out: MetaPreview[] = []
+  const seen = new Set<string>()
+  for (const id of wanted) {
+    for (const md of byId.get(id) ?? []) {
+      const p = previewFor(md)
+      if (p && !seen.has(p.id)) { seen.add(p.id); out.push(p) }
+    }
+  }
+  return out
+}
+
+const selectWithPerson = db.prepare(
+  `SELECT key, kind, tmdb_id, name, year, poster, rating, genres, "cast", crew FROM metadata
+   WHERE miss = 0 AND ("cast" LIKE ? OR crew LIKE ?)`,
+)
+
+/** Everything in the library a person appears in, with the role they had here. */
+export function titlesWithPerson(name: string): { person: { name: string; profile?: string }; titles: (MetaPreview & { role?: string })[] } {
+  const needle = `%${JSON.stringify(name).slice(1, -1)}%`
+  const rows = selectWithPerson.all(needle, needle) as unknown as (MetaLite & { cast: string | null; crew: string | null })[]
+  let profile: string | undefined
+  const titles: (MetaPreview & { role?: string })[] = []
+  for (const md of rows) {
+    let role: string | undefined
+    try {
+      const cast = JSON.parse(md.cast ?? '[]') as { name: string; character?: string; profile?: string }[]
+      const hit = cast.find((c) => c.name === name)
+      if (hit) { role = hit.character; profile = profile ?? hit.profile }
+      const crew = JSON.parse(md.crew ?? '[]') as string[]
+      if (!hit && crew.includes(name)) role = md.kind === 'movie' ? 'Director' : 'Creator'
+      if (!hit && !crew.includes(name)) continue
+    } catch { continue }
+    const p = previewFor(md)
+    if (p) titles.push({ ...p, role })
+  }
+  titles.sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+  return { person: { name, profile }, titles }
 }
 
 /** Human label for an audio track: "Japanese · AAC 2.0", "English · Commentary · AC3 5.1". */
@@ -490,6 +566,7 @@ export const localSource: Source = {
 
       return {
         ...moviePreview(group, md, { finished: finishedIds(), partial: partialProgress(), list: new Set(watchlistIds()), added: arrivalByKey() }),
+        similar: similarInLibrary((md as (MetadataRow & { similar?: string | null }) | undefined)?.similar, parsed.value),
         runtime: best.duration ?? undefined,
         description: md?.overview ?? undefined,
         background: md?.backdrop ?? undefined,
@@ -594,10 +671,29 @@ export const localSource: Source = {
           }
         })
 
+      // Season and episode detail from TMDb, fetched once per season on first visit.
+      const seriesKey = seriesRows.map((r) => `series:${r.series_title}`).find((k) => k) ?? `series:${parsed.value}`
+      const tmdbRow = db.prepare('SELECT tmdb_id, similar FROM metadata WHERE key = ? AND miss = 0').get(seriesKey) as { tmdb_id: number | null; similar: string | null } | undefined
+      const seasonNumbers = [...new Set(videos.map((v) => v.season))]
+      const seasonDetails = await Promise.all(seasonNumbers.map((n) => seasonMeta(seriesKey, tmdbRow?.tmdb_id, n)))
+      for (const v of videos) {
+        const sd = seasonDetails.find((s) => s.season === v.season)
+        const ep = sd?.episodes.find((e) => e.episode === v.episode)
+        if (!ep) continue
+        if (ep.name && /^Episode \d+$/.test(v.title)) v.title = ep.name
+        else if (ep.name && !v.title) v.title = ep.name
+        v.overview = ep.overview
+        v.still = ep.still
+        v.airDate = ep.airDate
+      }
+      const seasons = seasonDetails.map((s) => ({ season: s.season, name: s.name, poster: s.poster, overview: s.overview }))
+
       return {
         id,
         type: 'series',
         name: parsed.value,
+        seasons,
+        similar: similarInLibrary(tmdbRow?.similar, seriesKey),
         watched: videos.length > 0 && videos.every((v) => v.watched),
         unwatched: videos.filter((v) => !v.watched).length,
         inList: watchlistIds().includes(id),

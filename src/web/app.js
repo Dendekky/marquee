@@ -145,6 +145,26 @@ function fmtCount(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n)
 }
 
+/** A person: everything in the library they appear in, with the role. */
+async function person(name) {
+  view.innerHTML = '<div class="empty">Loading…</div>'
+  const data = await api(`/api/person/${encodeURIComponent(name)}`)
+  view.replaceChildren()
+  const head = document.createElement('section')
+  head.className = 'person-head'
+  const initials = name.split(/\s+/).slice(0, 2).map((w) => w[0] ?? '').join('')
+  head.innerHTML = `
+    <a class="back" href="javascript:history.back()"><svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>Back</a>
+    <div class="face">${data.person.profile ? `<img src="${esc(data.person.profile)}" alt="">` : `<span>${esc(initials)}</span>`}</div>
+    <div><h1>${esc(name)}</h1><p>${data.titles.length} title${data.titles.length === 1 ? '' : 's'} in your library</p></div>`
+  view.append(head)
+  if (!data.titles.length) { view.insertAdjacentHTML('beforeend', '<div class="empty">Nothing else of theirs here.</div>'); return }
+  const grid = document.createElement('div')
+  grid.className = 'grid tight'
+  grid.append(...data.titles.map((t) => card({ ...t, subtitle: [t.year, t.role].filter(Boolean).join(' · ') })))
+  view.append(grid)
+}
+
 /** The people in it: headshots where TMDb has them, initials where it does not. */
 function castRow(cast) {
   const row = document.createElement('section')
@@ -152,8 +172,9 @@ function castRow(cast) {
   row.innerHTML = '<h2>Cast</h2><div class="cast"></div>'
   const wrap = row.querySelector('.cast')
   for (const c of cast) {
-    const el = document.createElement('div')
+    const el = document.createElement('a')
     el.className = 'person'
+    el.href = `#/person/${encodeURIComponent(c.name)}`
     const initials = c.name.split(/\s+/).slice(0, 2).map((w) => w[0] ?? '').join('')
     el.innerHTML = `
       <div class="face">${c.profile ? `<img src="${esc(c.profile)}" alt="">` : `<span>${esc(initials)}</span>`}</div>
@@ -437,6 +458,8 @@ async function detail(type, id) {
   view.replaceChildren(hero)
   const actions = hero.querySelector('#d-actions')
   if (meta.cast?.length) view.append(castRow(meta.cast))
+  const alike = rail('More like this', meta.similar ?? [])
+  if (alike) { alike.classList.add('alike'); view.append(alike) }
 
   if (meta.type === 'collection') {
     const section = document.createElement('section')
@@ -551,23 +574,30 @@ function renderSeries(meta, actions) {
   const picker = section.querySelector('.season-picker')
   const list = section.querySelector('.episodes')
 
+  const seasonInfo = (n) => (meta.seasons ?? []).find((s) => s.season === n)
+  const blurb = document.createElement('p')
+  blurb.className = 'season-blurb'
+  section.insertBefore(blurb, list)
+
   function showSeason(season) {
     picker.querySelectorAll('.chip').forEach((c) => (c.ariaSelected = String(Number(c.dataset.s) === season)))
+    const info = seasonInfo(season)
+    blurb.textContent = info?.overview ?? ''
+    blurb.hidden = !info?.overview
     list.replaceChildren()
     for (const v of videos.filter((v) => v.season === season)) {
       const row = document.createElement('button')
       row.className = 'episode'
       const mediaId = v.id.match(/\d+$/)?.[0]
       if (v.watched) row.classList.add('watched')
+      const when = v.airDate ? new Date(v.airDate).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''
       row.innerHTML = `
         <span class="num">${v.watched ? '✓' : v.episode}</span>
-        <span class="thumb"><img loading="lazy" alt="" src="/api/thumb/${esc(v.thumbId ?? '')}">${ICON.play}${v.progress ? `<span class="progress-bar"><i style="width:${Math.round(v.progress * 100)}%"></i></span>` : ''}</span>
-        <span><h4>${esc(v.title)}</h4><span class="sub">S${pad(v.season)}E${pad(v.episode)}${v.watched ? ' · Watched' : ''}</span></span>
+        <span class="thumb">${v.still ? `<img alt="" src="${esc(v.still)}">` : ''}${ICON.play}${v.progress ? `<span class="progress-bar"><i style="width:${Math.round(v.progress * 100)}%"></i></span>` : ''}</span>
+        <span class="ep-text"><h4>${esc(v.title)}</h4><span class="sub">S${pad(v.season)}E${pad(v.episode)}${when ? ' · ' + esc(when) : ''}${v.watched ? ' · Watched' : ''}</span>${v.overview ? `<p class="overview">${esc(v.overview)}</p>` : ''}</span>
         <span class="dur"></span>`
-      // Thumbnails need a media id; the episode id is a title key, so ask the
-      // stream endpoint lazily when the row becomes visible.
-      const img = row.querySelector('img')
-      img.remove()
+      // Without a TMDb still, a frame from the file is fetched lazily once the
+      // stream endpoint has told us the media id.
       row.addEventListener('click', () => playEpisode(meta, v))
       list.append(row)
       hydrateEpisode(row, v)
@@ -579,7 +609,9 @@ function renderSeries(meta, actions) {
       const chip = document.createElement('button')
       chip.className = 'chip'
       chip.dataset.s = s
-      chip.textContent = `Season ${s}`
+      const info = seasonInfo(s)
+      chip.textContent = info?.name ? `${info.name}` : `Season ${s}`
+      if (info?.name) chip.title = `Season ${s}`
       chip.addEventListener('click', () => showSeason(s))
       picker.append(chip)
     }
@@ -604,11 +636,13 @@ async function hydrateEpisode(row, video) {
   const best = streams[0]
   if (!best) return
   const thumb = row.querySelector('.thumb')
-  const img = new Image()
-  img.alt = ''
-  img.loading = 'lazy'
-  img.src = `/api/thumb/${best.mediaId}`
-  thumb.prepend(img)
+  if (!thumb.querySelector('img')) {
+    const img = new Image()
+    img.alt = ''
+    img.loading = 'lazy'
+    img.src = `/api/thumb/${best.mediaId}`
+    thumb.prepend(img)
+  }
   if (best.duration) row.querySelector('.dur').textContent = fmtRuntime(best.duration)
 
   const progress = await api(`/api/progress/${best.mediaId}`).catch(() => null)
@@ -1588,6 +1622,7 @@ async function route() {
     else if (parts[0] === 'movies') { setActive('movies'); await browse('movie', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'tv') { setActive('tv'); await browse('series', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'title' && parts[2]) { setActive(null); await detail(parts[1], decodeURIComponent(parts[2])) }
+    else if (parts[0] === 'person' && parts[1]) { setActive(null); await person(decodeURIComponent(parts[1])) }
     else location.hash = '#/'
   } catch (err) {
     view.innerHTML = `<div class="empty">${esc(err.message)}</div>`

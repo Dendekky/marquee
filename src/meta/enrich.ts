@@ -23,7 +23,7 @@ const upsert = db.prepare(`
 
 const saveDetails = db.prepare(`
   UPDATE metadata SET tagline = ?, "cast" = ?, crew = ?, certification = ?,
-                      rating = COALESCE(?, rating), votes = ?, details_at = ?
+                      rating = COALESCE(?, rating), votes = ?, similar = ?, details_at = ?
   WHERE key = ?
 `)
 
@@ -31,12 +31,12 @@ function storeDetails(key: string, d: TmdbDetails | null): void {
   if (!d) {
     // Recorded as attempted so a title TMDb has no details for is not retried
     // on every scan; a later forced enrich starts over.
-    saveDetails.run(null, null, null, null, null, null, Date.now(), key)
+    saveDetails.run(null, null, null, null, null, null, '[]', Date.now(), key)
     return
   }
   saveDetails.run(
     d.tagline ?? null, JSON.stringify(d.cast), JSON.stringify(d.crew),
-    d.certification ?? null, d.rating ?? null, d.votes ?? null, Date.now(), key,
+    d.certification ?? null, d.rating ?? null, d.votes ?? null, JSON.stringify(d.similar), Date.now(), key,
   )
 }
 
@@ -49,7 +49,7 @@ function storeDetails(key: string, d: TmdbDetails | null): void {
 export async function backfillDetails(): Promise<{ fetched: number; failed: number }> {
   if (!config.tmdbApiKey) return { fetched: 0, failed: 0 }
   const rows = db
-    .prepare(`SELECT key, kind, tmdb_id FROM metadata WHERE miss = 0 AND tmdb_id IS NOT NULL AND details_at IS NULL`)
+    .prepare(`SELECT key, kind, tmdb_id FROM metadata WHERE miss = 0 AND tmdb_id IS NOT NULL AND (details_at IS NULL OR similar IS NULL)`)
     .all() as unknown as { key: string; kind: 'movie' | 'tv'; tmdb_id: number }[]
   const stats = { fetched: 0, failed: 0 }
   let cursor = 0

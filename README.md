@@ -215,6 +215,20 @@ show a tick when watched and a bar when part-way; episode rows do the same.
 Routes: `POST /api/watched/:id {watched}`, `PUT|DELETE /api/list/:id`,
 `GET /api/list`.
 
+## Details pages
+
+A film or show page carries rating, certification, tagline, director or
+creator, the cast with headshots, and **More like this**: TMDb's
+recommendations for the title, filtered to what the library actually holds
+(the ids are stored with each title's metadata; resolution against the
+library happens at request time, so it stays right as files come and go).
+Every person is a link to a page listing everything in the library they
+appear in, with the role. A show's page pulls per-season detail from TMDb the
+first time it is opened (`src/meta/seasons.ts`, cached for good): season
+names, posters and overviews, and each episode's real title, synopsis, still
+and air date, which replace the file-derived guesses where the file name had
+nothing better.
+
 ## Player extras
 
 - **Subtitle appearance**: text size (four steps) and background on/off in

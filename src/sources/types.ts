@@ -50,6 +50,9 @@ export interface Video {
   watched?: boolean
   /** 0..1 when part-way through. */
   progress?: number
+  /** From the metadata provider, when it knows the episode. */
+  still?: string
+  airDate?: string
 }
 
 /** Full detail for one item. */
@@ -65,6 +68,10 @@ export interface Meta extends MetaPreview {
   cast?: { name: string; character?: string; profile?: string }[]
   /** Directors for a film, creators for a show. */
   crew?: string[]
+  /** Series only: per-season name, poster and overview from the metadata provider. */
+  seasons?: { season: number; name?: string; poster?: string; overview?: string }[]
+  /** Titles in this library that the metadata provider recommends alongside this one. */
+  similar?: MetaPreview[]
   /** Series only: the episode to offer on Play, and where in it to start. */
   nextUp?: { id: string; season: number; episode: number; title: string; position: number; reason: 'resume' | 'next' | 'first' }
   /** Present for series only, ordered by season then episode. */

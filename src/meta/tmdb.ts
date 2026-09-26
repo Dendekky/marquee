@@ -107,9 +107,12 @@ export interface TmdbDetails {
   certification?: string
   rating?: number
   votes?: number
+  /** TMDb ids of recommended titles, best first. */
+  similar: number[]
 }
 
 interface DetailsResponse {
+  recommendations?: { results?: { id: number }[] }
   tagline?: string
   vote_average?: number
   vote_count?: number
@@ -132,7 +135,7 @@ interface DetailsResponse {
  */
 export async function details(kind: 'movie' | 'tv', tmdbId: number): Promise<TmdbDetails | null> {
   if (!config.tmdbApiKey) return null
-  const append = kind === 'movie' ? 'credits,release_dates' : 'aggregate_credits,content_ratings'
+  const append = kind === 'movie' ? 'credits,release_dates,recommendations' : 'aggregate_credits,content_ratings,recommendations'
   let d: DetailsResponse
   try {
     const res = await fetch(`${BASE}/${kind}/${tmdbId}?api_key=${config.tmdbApiKey}&append_to_response=${append}`)
@@ -168,6 +171,7 @@ export async function details(kind: 'movie' | 'tv', tmdbId: number): Promise<Tmd
     certification,
     rating: d.vote_average || undefined,
     votes: d.vote_count || undefined,
+    similar: (d.recommendations?.results ?? []).slice(0, 30).map((r) => r.id),
   }
 }
 

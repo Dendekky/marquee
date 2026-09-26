@@ -19,6 +19,7 @@ import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching, nextUp } from './sources/continue.ts'
 import { recentArrivals } from './sources/recent.ts'
 import { setWatched, addToList, removeFromList, watchlistIds } from './sources/marks.ts'
+import { titlesWithPerson } from './sources/local.ts'
 import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
 import { ProviderError } from './subs/providers.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
@@ -273,6 +274,9 @@ app.get('/api/continue', async () => {
   const seen = new Set(cont.map((c) => c.seriesId ?? c.id))
   return [...cont, ...nextUp().filter((n) => !seen.has(n.seriesId ?? n.id))]
 })
+/** Everything in the library featuring a person (cast, director or creator). */
+app.get('/api/person/:name', async (request) => titlesWithPerson((request.params as { name: string }).name))
+
 /** My List, as catalog items, newest addition first. */
 app.get('/api/list', async () => {
   const wanted = watchlistIds()

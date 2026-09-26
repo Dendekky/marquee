@@ -122,6 +122,23 @@ addColumn('metadata', 'details_at', 'INTEGER')
 // probed by code that knows about it; filled in on demand after that.
 addColumn('media', 'audio_streams', 'TEXT')
 addColumn('media', 'chapters', 'TEXT')
+// TMDb recommendations, as tmdb ids (JSON); resolved against the library at request time.
+addColumn('metadata', 'similar', 'TEXT')
+
+// Per-season TMDb detail: season name/poster/overview and every episode's
+// title, synopsis, still and air date, fetched on first visit to a series page.
+db.exec(`
+CREATE TABLE IF NOT EXISTS season_meta (
+  series_key TEXT    NOT NULL,
+  season     INTEGER NOT NULL,
+  name       TEXT,
+  overview   TEXT,
+  poster     TEXT,
+  episodes   TEXT    NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (series_key, season)
+);
+`)
 
 // "My List": works the viewer wants to get to, keyed by work id ("local:movie:…").
 db.exec(`

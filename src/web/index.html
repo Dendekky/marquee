@@ -158,6 +158,21 @@
       .az button:hover, .az button:focus { background: rgba(255,255,255,.1); color: var(--text, #fff); }
       .card .tick { position: absolute; top: 8px; right: 8px; z-index: 2; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.65); color: #46d369; font-weight: 800; font-size: 14px; display: grid; place-items: center; }
       .episode.watched h4 { color: var(--muted); }
+      .episode .ep-text { min-width: 0; }
+      .episode .overview { margin: 6px 0 0; font-size: 13px; color: #c9ced6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .season-blurb { margin: 0 0 14px; color: #c9ced6; font-size: 14px; max-width: 900px; }
+      .season-blurb[hidden] { display: none; }
+      .person { text-decoration: none; color: inherit; border-radius: 10px; padding: 4px; }
+      .person:focus { outline: none; box-shadow: 0 0 0 3px #fff; }
+      .person:hover .who { text-decoration: underline; }
+      .person-head { display: flex; align-items: center; gap: 24px; padding: 110px var(--gutter) 10px; position: relative; }
+      .person-head .back { position: absolute; top: 78px; left: var(--gutter); }
+      .person-head .face { width: 120px; height: 120px; border-radius: 50%; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; font-weight: 700; font-size: 34px; color: var(--muted); flex: none; }
+      .person-head .face img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+      .person-head h1 { margin: 0 0 4px; font-size: 36px; }
+      .person-head p { margin: 0; color: var(--muted); }
+      .row.alike { padding: 0 var(--gutter); }
+      .row.alike h2 { padding-left: 0; }
       .episode.watched .num { color: #46d369; }
       .episode .thumb .progress-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
 
