@@ -122,6 +122,14 @@ addColumn('metadata', 'details_at', 'INTEGER')
 // probed by code that knows about it; filled in on demand after that.
 addColumn('media', 'audio_streams', 'TEXT')
 
+// "My List": works the viewer wants to get to, keyed by work id ("local:movie:…").
+db.exec(`
+CREATE TABLE IF NOT EXISTS watchlist (
+  id       TEXT PRIMARY KEY,
+  added_at INTEGER NOT NULL
+);
+`)
+
 // Subtitle rows must be stable across rescans: timing corrections are keyed
 // by row id, so re-deriving a file's subtitles has to update rows in place
 // rather than replace them. Two partial unique indexes give the scanner's

@@ -17,6 +17,7 @@ import { getSubtitleVtt } from './stream/subtitle.ts'
 import { getThumbnail } from './stream/thumb.ts'
 import { continueWatching, nextUp } from './sources/continue.ts'
 import { recentArrivals } from './sources/recent.ts'
+import { setWatched, addToList, removeFromList, watchlistIds } from './sources/marks.ts'
 import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
 import { ProviderError } from './subs/providers.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
@@ -247,6 +248,28 @@ app.get('/api/continue', async () => {
   const seen = new Set(cont.map((c) => c.seriesId ?? c.id))
   return [...cont, ...nextUp().filter((n) => !seen.has(n.seriesId ?? n.id))]
 })
+/** My List, as catalog items, newest addition first. */
+app.get('/api/list', async () => {
+  const wanted = watchlistIds()
+  if (wanted.length === 0) return []
+  const [movies, series] = await Promise.all([catalog({ type: 'movie' }), catalog({ type: 'series' })])
+  const byId = new Map([...movies, ...series].map((i) => [i.id, i]))
+  return wanted.map((id) => byId.get(id)).filter(Boolean)
+})
+// Fastify has already decoded the param once; decoding again would eat the
+// percent-escapes that are part of the id itself.
+app.put('/api/list/:id', async (request) => { addToList((request.params as { id: string }).id); return { ok: true } })
+app.delete('/api/list/:id', async (request) => { removeFromList((request.params as { id: string }).id); return { ok: true } })
+
+/** Mark a film, episode or whole show watched / unwatched. */
+app.post('/api/watched/:id', async (request, reply) => {
+  const id = (request.params as { id: string }).id
+  const body = (request.body ?? {}) as { watched?: boolean }
+  const n = setWatched(id, body.watched !== false)
+  if (n === 0) return reply.code(404).send({ error: 'Nothing to mark' })
+  return { ok: true, files: n }
+})
+
 app.get('/api/recent', async (request) => {
   const { limit } = request.query as { limit?: string }
   const n = Number(limit)

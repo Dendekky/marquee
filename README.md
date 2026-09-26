@@ -198,6 +198,23 @@ scan while one is running queues a single catch-up pass. Only new or changed
 files are probed, so a pass over an unchanged library is a few seconds of
 directory listing.
 
+## Browsing and marking
+
+Movies and TV each have a browse page: sort by title, recently added, rating
+or year; filter by genre and by unwatched; an A–Z bar (title order only) that
+jumps to and focuses the first title of a letter, so it works from a remote.
+The state lives in the URL, so Back returns to the same view. Sorting and
+filtering happen in the browser over the whole catalogue in one request; at a
+few thousand titles that is instantaneous and needs no paging API.
+
+Every film and show can be marked **watched** or **unwatched** and added to
+**My List** (a home-screen row). "Watched" is not a separate flag: it writes
+the same `progress` rows playback does, so marking a film by hand and reaching
+its end are the same fact, and a show is watched when every episode is. Cards
+show a tick when watched and a bar when part-way; episode rows do the same.
+Routes: `POST /api/watched/:id {watched}`, `PUT|DELETE /api/list/:id`,
+`GET /api/list`.
+
 ## Continue Watching and Next Up
 
 The home row mixes two things, as the streaming apps do: films and episodes

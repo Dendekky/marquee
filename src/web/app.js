@@ -106,13 +106,15 @@ function card(item, { wide = false, progress = null } = {}) {
   el.href = `#/title/${item.type}/${encodeURIComponent(item.id)}`
 
   const badge = item.type === 'collection' ? '<span class="badge">Collection</span>' : ''
+  const tick = item.watched ? '<span class="tick" title="Watched">✓</span>' : ''
   const caption = item.subtitle ?? [item.year, item.description].filter(Boolean).join(' · ')
-  const bar = progress
-    ? `<span class="progress-bar"><i style="width:${Math.round(progress * 100)}%"></i></span>`
+  const pct = progress ?? item.progress
+  const bar = pct
+    ? `<span class="progress-bar"><i style="width:${Math.round(pct * 100)}%"></i></span>`
     : ''
 
   el.innerHTML = `
-    <div class="poster">${badge}<span>${esc(item.name)}</span>${bar}</div>
+    <div class="poster">${badge}${tick}<span>${esc(item.name)}</span>${bar}</div>
     <h3>${esc(item.name)}</h3>
     <p>${esc(caption)}</p>`
 
@@ -190,11 +192,12 @@ function rail(title, items, opts) {
 const view = $('view')
 
 async function home() {
-  const [movies, series, cont, recent] = await Promise.all([
+  const [movies, series, cont, recent, myList] = await Promise.all([
     api('/api/catalog?type=movie'),
     api('/api/catalog?type=series'),
     api('/api/continue').catch(() => []),
     api('/api/recent').catch(() => []),
+    api('/api/list').catch(() => []),
   ])
 
   const films = movies.filter((m) => m.type === 'movie')
@@ -267,6 +270,7 @@ async function home() {
 
   const shuffled = [...films].sort(() => Math.random() - 0.5)
   for (const row of [
+    rail('My List', myList),
     rail('New Arrivals', arrivals),
     rail('Movies', shuffled.slice(0, 24)),
     rail('TV Shows', series.slice(0, 24)),
@@ -276,20 +280,114 @@ async function home() {
   }
 }
 
-async function browse(type, search) {
-  const params = new URLSearchParams({ type })
-  if (search) params.set('search', search)
-  const items = await api(`/api/catalog?${params}`)
+const SORTS = [
+  ['title', 'Title'],
+  ['added', 'Recently added'],
+  ['rating', 'Rating'],
+  ['year', 'Year'],
+]
+const sortKey = (name) => name.replace(/^(the|a|an)\s+/i, '').toLowerCase()
+
+/**
+ * Browse: the whole catalogue for a type, sorted and filtered in the browser
+ * (a thousand cards is nothing), with the state in the hash so Back returns
+ * to the same view. Controls are plain buttons that cycle or toggle, which a
+ * remote handles as well as a mouse; no native selects, which TVs render
+ * badly.
+ */
+async function browse(type, params) {
+  const search = params.get('q') ?? ''
+  const state = {
+    sort: SORTS.some(([k]) => k === params.get('sort')) ? params.get('sort') : 'title',
+    genre: params.get('genre') ?? '',
+    unwatched: params.get('unwatched') === '1',
+  }
+  const q = new URLSearchParams({ type })
+  if (search) q.set('search', search)
+  const all = await api(`/api/catalog?${q}`)
+
+  const genres = [...new Set(all.flatMap((i) => i.genres ?? []))].sort()
+  const setState = (patch) => {
+    const p = new URLSearchParams()
+    if (search) p.set('q', search)
+    const next = { ...state, ...patch }
+    if (next.sort !== 'title') p.set('sort', next.sort)
+    if (next.genre) p.set('genre', next.genre)
+    if (next.unwatched) p.set('unwatched', '1')
+    const qs = p.toString()
+    location.hash = `#/${type === 'series' ? 'tv' : 'movies'}${qs ? '?' + qs : ''}`
+  }
+
+  let items = all.filter((i) => (!state.genre || i.genres?.includes(state.genre)) && (!state.unwatched || !i.watched))
+  items.sort((a, b) => {
+    switch (state.sort) {
+      case 'added': return (b.added ?? 0) - (a.added ?? 0) || sortKey(a.name).localeCompare(sortKey(b.name))
+      case 'rating': return (b.rating ?? -1) - (a.rating ?? -1) || sortKey(a.name).localeCompare(sortKey(b.name))
+      case 'year': return (b.year ?? 0) - (a.year ?? 0) || sortKey(a.name).localeCompare(sortKey(b.name))
+      default: return sortKey(a.name).localeCompare(sortKey(b.name))
+    }
+  })
 
   view.replaceChildren()
+  const bar = document.createElement('div')
+  bar.className = 'browse-bar'
+  const sortIx = SORTS.findIndex(([k]) => k === state.sort)
+  bar.innerHTML = `
+    <button class="chip" id="b-sort">Sort: ${SORTS[sortIx][1]}</button>
+    <button class="chip" id="b-genre">${state.genre ? 'Genre: ' + esc(state.genre) : 'All genres'}</button>
+    <button class="chip" id="b-unwatched" aria-pressed="${state.unwatched}">Unwatched</button>
+    <span class="count">${items.length} ${type === 'series' ? 'shows' : 'titles'}</span>`
+  bar.querySelector('#b-sort').addEventListener('click', () => setState({ sort: SORTS[(sortIx + 1) % SORTS.length][0] }))
+  bar.querySelector('#b-unwatched').addEventListener('click', () => setState({ unwatched: !state.unwatched }))
+  bar.querySelector('#b-genre').addEventListener('click', (e) => genreMenu(e.currentTarget, genres, state.genre, (g) => setState({ genre: g })))
+  view.append(bar)
+
   if (items.length === 0) {
-    view.innerHTML = `<div class="empty">${search ? `Nothing matching “${esc(search)}”.` : 'Nothing here yet.'}</div>`
+    view.insertAdjacentHTML('beforeend', `<div class="empty">${search ? `Nothing matching “${esc(search)}”.` : 'Nothing here.'}</div>`)
     return
   }
+
   const grid = document.createElement('div')
-  grid.className = 'grid'
-  grid.append(...items.map((i) => card(i)))
+  grid.className = 'grid tight'
+  const cards = items.map((i) => card(i))
+  grid.append(...cards)
+
+  // A–Z: only when sorted by title, only letters that exist. Each jumps to
+  // and focuses the first card of that letter, so it works from a remote.
+  if (state.sort === 'title') {
+    const az = document.createElement('div')
+    az.className = 'az'
+    const firstOf = new Map()
+    items.forEach((i, ix) => { const c = sortKey(i.name)[0]; const letter = /[a-z]/.test(c ?? '') ? c.toUpperCase() : '#'; if (!firstOf.has(letter)) firstOf.set(letter, ix) })
+    for (const letter of ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']) {
+      if (!firstOf.has(letter)) continue
+      const b = document.createElement('button')
+      b.textContent = letter
+      b.addEventListener('click', () => { const el = cards[firstOf.get(letter)]; el.focus({ preventScroll: true }); reveal(el) })
+      az.append(b)
+    }
+    view.append(az)
+  }
   view.append(grid)
+}
+
+/** A small list of genres to pick from, anchored under the genre button. */
+function genreMenu(anchor, genres, current, onPick) {
+  document.querySelector('.genre-menu')?.remove()
+  const menu = document.createElement('div')
+  menu.className = 'genre-menu'
+  for (const g of ['', ...genres]) {
+    const b = document.createElement('button')
+    b.textContent = g || 'All genres'
+    b.ariaChecked = String(g === current)
+    b.addEventListener('click', () => { menu.remove(); onPick(g) })
+    menu.append(b)
+  }
+  anchor.insertAdjacentElement('afterend', menu)
+  menu.querySelector('[aria-checked="true"]')?.focus()
+  const close = (e) => { if (!menu.contains(e.target) && e.target !== anchor) { menu.remove(); document.removeEventListener('click', close) } }
+  setTimeout(() => document.addEventListener('click', close), 0)
+  menu.addEventListener('keydown', (e) => { if (e.keyCode === 461 || e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); menu.remove(); anchor.focus() } })
 }
 
 async function detail(type, id) {
@@ -373,6 +471,7 @@ async function renderPlayActions(meta, streams, actions, versionsEl, sub) {
     restart.addEventListener('click', () => player.open(chosen, meta, { startAt: 0, subtitle: sub, streams }))
     actions.append(restart)
   }
+  actions.append(...markButtons(meta))
 
   if (versionsEl && streams.length > 1) {
     versionsEl.innerHTML = `<span>${streams.length} versions:</span>`
@@ -388,6 +487,28 @@ async function renderPlayActions(meta, streams, actions, versionsEl, sub) {
       versionsEl.append(chip)
     }
   }
+}
+
+/** "Watched" and "My List" toggles for a film or show; they re-render the page on change. */
+function markButtons(meta) {
+  const watched = document.createElement('button')
+  watched.className = 'btn'
+  watched.innerHTML = meta.watched ? '✓ Watched' : 'Mark as watched'
+  watched.title = meta.watched ? 'Mark as unwatched' : 'Mark as watched'
+  watched.addEventListener('click', async () => {
+    watched.disabled = true
+    await apiStrict(`/api/watched/${encodeURIComponent(meta.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ watched: !meta.watched }) }).catch(() => {})
+    route()
+  })
+  const list = document.createElement('button')
+  list.className = 'btn'
+  list.innerHTML = meta.inList ? '✓ In My List' : '+ My List'
+  list.addEventListener('click', async () => {
+    list.disabled = true
+    await apiStrict(`/api/list/${encodeURIComponent(meta.id)}`, { method: meta.inList ? 'DELETE' : 'PUT' }).catch(() => {})
+    route()
+  })
+  return [watched, list]
 }
 
 function renderSeries(meta, actions) {
@@ -406,7 +527,7 @@ function renderSeries(meta, actions) {
     ? `${ICON.play} Resume ${tag} · ${fmtTime(up.position)}`
     : up?.reason === 'next' ? `${ICON.play} Play next · ${tag}` : `${ICON.play} Play${tag ? ' ' + tag : ''}`
   playBtn.addEventListener('click', () => target && playEpisode(meta, target))
-  actions.append(playBtn)
+  actions.append(playBtn, ...markButtons(meta))
 
   const section = document.createElement('section')
   section.className = 'section'
@@ -423,10 +544,11 @@ function renderSeries(meta, actions) {
       const row = document.createElement('button')
       row.className = 'episode'
       const mediaId = v.id.match(/\d+$/)?.[0]
+      if (v.watched) row.classList.add('watched')
       row.innerHTML = `
-        <span class="num">${v.episode}</span>
-        <span class="thumb"><img loading="lazy" alt="" src="/api/thumb/${esc(v.thumbId ?? '')}">${ICON.play}</span>
-        <span><h4>${esc(v.title)}</h4><span class="sub">S${pad(v.season)}E${pad(v.episode)}</span></span>
+        <span class="num">${v.watched ? '✓' : v.episode}</span>
+        <span class="thumb"><img loading="lazy" alt="" src="/api/thumb/${esc(v.thumbId ?? '')}">${ICON.play}${v.progress ? `<span class="progress-bar"><i style="width:${Math.round(v.progress * 100)}%"></i></span>` : ''}</span>
+        <span><h4>${esc(v.title)}</h4><span class="sub">S${pad(v.season)}E${pad(v.episode)}${v.watched ? ' · Watched' : ''}</span></span>
         <span class="dur"></span>`
       // Thumbnails need a media id; the episode id is a title key, so ask the
       // stream endpoint lazily when the row becomes visible.
@@ -1300,7 +1422,10 @@ search.addEventListener('input', () => {
   searchTimer = setTimeout(() => {
     const q = search.value.trim()
     const route = location.hash.startsWith('#/tv') ? 'tv' : 'movies'
-    location.hash = q ? `#/${route}?q=${encodeURIComponent(q)}` : `#/${route}`
+    const params = new URLSearchParams((location.hash.split('?')[1] ?? ''))
+    if (q) params.set('q', q); else params.delete('q')
+    const qs = params.toString()
+    location.hash = `#/${route}${qs ? '?' + qs : ''}`
   }, 250)
 })
 
@@ -1319,8 +1444,8 @@ async function route() {
 
   try {
     if (parts.length === 0) { setActive('home'); search.value = ''; await home() }
-    else if (parts[0] === 'movies') { setActive('movies'); await browse('movie', q) }
-    else if (parts[0] === 'tv') { setActive('tv'); await browse('series', q) }
+    else if (parts[0] === 'movies') { setActive('movies'); await browse('movie', new URLSearchParams(query ?? '')) }
+    else if (parts[0] === 'tv') { setActive('tv'); await browse('series', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'title' && parts[2]) { setActive(null); await detail(parts[1], decodeURIComponent(parts[2])) }
     else location.hash = '#/'
   } catch (err) {

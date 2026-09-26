@@ -26,6 +26,18 @@ export interface MetaPreview {
   poster?: string
   year?: number
   description?: string
+  /** For sorting and filtering in the browse views. */
+  rating?: number
+  genres?: string[]
+  /** When it entered the library, epoch ms. */
+  added?: number
+  /** Seen to the end (every episode, for a show). */
+  watched?: boolean
+  /** Shows: episodes not yet finished. */
+  unwatched?: number
+  /** Films: how far through the best file, 0..1, when part-way. */
+  progress?: number
+  inList?: boolean
 }
 
 /** A single episode within a series. */
@@ -35,6 +47,9 @@ export interface Video {
   season: number
   episode: number
   overview?: string
+  watched?: boolean
+  /** 0..1 when part-way through. */
+  progress?: number
 }
 
 /** Full detail for one item. */

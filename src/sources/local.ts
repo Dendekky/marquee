@@ -1,5 +1,6 @@
 import { db } from '../db.ts'
 import { pickNextEpisode, progressMapFor, episodeTitle } from './continue.ts'
+import { finishedIds, partialProgress, watchlistIds } from './marks.ts'
 import { probe } from '../scan/probe.ts'
 import { languageName } from '../scan/subtitles.ts'
 import { cleanFolderName } from '../scan/parse.ts'
@@ -192,18 +193,46 @@ function detailsOf(md?: MetadataRow): Pick<Meta, 'rating' | 'votes' | 'certifica
   }
 }
 
-function moviePreview(group: MediaRow[], meta?: MetadataRow): MetaPreview {
+interface Marks {
+  finished: Set<number>
+  partial: Map<number, number>
+  list: Set<string>
+  added: Map<string, number>
+}
+
+/** Arrival time of every movie work: scan time, or mtime for the initial import (see recent.ts). */
+const ARRIVED = `CASE
+  WHEN m.added_at < (SELECT MIN(added_at) FROM media) + 3600000
+    THEN CASE WHEN m.mtime > 0 AND m.mtime < m.added_at THEN m.mtime ELSE m.added_at END
+  ELSE m.added_at END`
+const selectArrivals = db.prepare(`SELECT m.title_key AS key, MAX(${ARRIVED}) AS added FROM media m WHERE m.kind = 'movie' AND m.missing = 0 GROUP BY m.title_key`)
+function arrivalByKey(): Map<string, number> {
+  return new Map((selectArrivals.all() as unknown as { key: string; added: number }[]).map((r) => [r.key, r.added]))
+}
+
+function moviePreview(group: MediaRow[], meta?: MetadataRow, marks?: Marks): MetaPreview {
   const best = [...group].sort(byQuality)[0]
   const versions = group.length > 1 ? `${group.length} versions` : undefined
+  const id = ids.movie(best.title_key)
 
   return {
-    id: ids.movie(best.title_key),
+    id,
     type: 'movie',
     // A real poster when one was matched; otherwise a still from the file.
     poster: meta?.poster ?? `/api/thumb/${best.id}`,
     name: meta?.name ?? best.title,
     year: meta?.year ?? group.find((r) => r.year)?.year ?? undefined,
     description: versions,
+    rating: meta?.rating ?? undefined,
+    genres: meta?.genres ? meta.genres.split(', ') : undefined,
+    ...(marks
+      ? {
+          added: marks.added.get(best.title_key),
+          watched: group.some((r) => marks.finished.has(r.id)),
+          progress: group.map((r) => marks.partial.get(r.id)).find((p) => p !== undefined),
+          inList: marks.list.has(id),
+        }
+      : {}),
   }
 }
 
@@ -328,9 +357,14 @@ export const localSource: Source = {
                   MAX(md.poster)   AS poster,
                   MAX(md.overview) AS overview,
                   MAX(md.year)     AS year,
-                  MIN(m.id)        AS first_id
+                  MAX(md.rating)   AS rating,
+                  MAX(md.genres)   AS genres,
+                  MIN(m.id)        AS first_id,
+                  MAX(${ARRIVED})  AS added,
+                  COUNT(DISTINCT CASE WHEN p.watched = 1 OR (m.duration > 0 AND p.position >= m.duration * 0.9) THEN m.title_key END) AS finished
            FROM media m
            LEFT JOIN metadata md ON md.key = 'series:' || m.series_title AND md.miss = 0
+           LEFT JOIN progress p ON p.media_id = m.id
            WHERE m.kind = 'episode' AND m.missing = 0 AND m.series_title IS NOT NULL
              AND (? IS NULL OR COALESCE(md.name, m.series_title) LIKE ?)
            GROUP BY display COLLATE NOCASE
@@ -343,17 +377,32 @@ export const localSource: Source = {
         poster: string | null
         overview: string | null
         year: number | null
+        rating: number | null
+        genres: string | null
         first_id: number
+        added: number | null
+        finished: number
       }[]
 
-      return series.map((s) => ({
-        id: ids.series(s.display),
-        type: 'series' as const,
-        name: s.display,
-        year: s.year ?? undefined,
-        poster: s.poster ?? `/api/thumb/${s.first_id}`,
-        description: `${s.episodes} episode${s.episodes === 1 ? '' : 's'}`,
-      }))
+      const list = new Set(watchlistIds())
+      return series.map((s) => {
+        const id = ids.series(s.display)
+        const unwatched = Math.max(0, s.episodes - s.finished)
+        return {
+          id,
+          type: 'series' as const,
+          name: s.display,
+          year: s.year ?? undefined,
+          poster: s.poster ?? `/api/thumb/${s.first_id}`,
+          description: unwatched && unwatched < s.episodes ? `${unwatched} of ${s.episodes} unwatched` : `${s.episodes} episode${s.episodes === 1 ? '' : 's'}`,
+          rating: s.rating ?? undefined,
+          genres: s.genres ? s.genres.split(', ') : undefined,
+          added: s.added ?? undefined,
+          watched: s.episodes > 0 && unwatched === 0,
+          unwatched,
+          inList: list.has(id),
+        }
+      })
     }
 
     // Movies, with box-set folders promoted to collections.
@@ -366,6 +415,7 @@ export const localSource: Source = {
 
     const groups = groupMovies(all)
     const meta = metadataMap()
+    const marks = { finished: finishedIds(), partial: partialProgress(), list: new Set(watchlistIds()), added: arrivalByKey() }
 
     // A folder holding more than one distinct film is a box set. Folders are
     // keyed by their cleaned display name, so a franchise split across several
@@ -401,7 +451,7 @@ export const localSource: Source = {
 
     for (const [key, group] of groups) {
       if (consumed.has(key)) continue
-      previews.push(moviePreview(group, meta.get(key)))
+      previews.push(moviePreview(group, meta.get(key), marks))
     }
 
     return previews
@@ -423,7 +473,7 @@ export const localSource: Source = {
       const md = oneMetadata.get(parsed.value) as unknown as MetadataRow | undefined
 
       return {
-        ...moviePreview(group, md),
+        ...moviePreview(group, md, { finished: finishedIds(), partial: partialProgress(), list: new Set(watchlistIds()), added: arrivalByKey() }),
         runtime: best.duration ?? undefined,
         description: md?.overview ?? undefined,
         background: md?.backdrop ?? undefined,
@@ -503,15 +553,6 @@ export const localSource: Source = {
         if (!existing || byQuality(row, existing) < 0) seen.set(row.title_key, row)
       }
 
-      const videos: Video[] = [...seen.values()]
-        .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
-        .map((r) => ({
-          id: ids.episode(r.title_key),
-          title: episodeTitle(r.title, r.episode),
-          season: r.season ?? 0,
-          episode: r.episode ?? 0,
-        }))
-
       const seriesRows = [...seen.values()]
       const progress = new Map<number, { position: number; watched: number; updated_at: number }>()
       for (const title of new Set(seriesRows.map((r) => r.series_title).filter((t): t is string => !!t))) {
@@ -522,10 +563,28 @@ export const localSource: Source = {
         progress,
       )
 
+      const videos: Video[] = [...seen.values()]
+        .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
+        .map((r) => {
+          const p = progress.get(r.id)
+          const done = !!p && (p.watched === 1 || (!!r.duration && r.duration > 0 && p.position >= r.duration * 0.9))
+          return {
+            id: ids.episode(r.title_key),
+            title: episodeTitle(r.title, r.episode),
+            season: r.season ?? 0,
+            episode: r.episode ?? 0,
+            watched: done,
+            progress: !done && p && p.position > 30 && r.duration ? Math.min(1, p.position / r.duration) : undefined,
+          }
+        })
+
       return {
         id,
         type: 'series',
         name: parsed.value,
+        watched: videos.length > 0 && videos.every((v) => v.watched),
+        unwatched: videos.filter((v) => !v.watched).length,
+        inList: watchlistIds().includes(id),
         nextUp: pick
           ? { id: ids.episode(pick.row.title_key), season: pick.row.season ?? 0, episode: pick.row.episode ?? 0, title: episodeTitle(pick.row.title, pick.row.episode), position: pick.position, reason: pick.reason }
           : undefined,

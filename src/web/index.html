@@ -146,6 +146,20 @@
         padding: 96px var(--gutter) 0;
       }
       .grid.tight { padding-top: 0; }
+      .browse-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 92px var(--gutter) 14px; position: relative; }
+      .browse-bar .count { margin-left: auto; color: var(--muted); font-size: 13px; }
+      .browse-bar .chip[aria-pressed="true"] { background: var(--accent); color: #000; border-color: var(--accent); }
+      .genre-menu { position: absolute; top: 100%; left: var(--gutter); z-index: 20; display: grid; grid-template-columns: repeat(3, minmax(140px, 1fr)); gap: 2px; padding: 8px; background: rgba(20, 22, 27, 0.98); border: 1px solid var(--border); border-radius: 8px; max-height: 60vh; overflow: auto; }
+      .genre-menu button { text-align: left; padding: 8px 12px; border-radius: 6px; font-size: 14px; }
+      .genre-menu button:hover, .genre-menu button:focus { background: rgba(255,255,255,.08); }
+      .genre-menu button[aria-checked="true"] { color: var(--accent); font-weight: 700; }
+      .az { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 var(--gutter) 14px; }
+      .az button { min-width: 30px; height: 30px; border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+      .az button:hover, .az button:focus { background: rgba(255,255,255,.1); color: var(--text, #fff); }
+      .card .tick { position: absolute; top: 8px; right: 8px; z-index: 2; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.65); color: #46d369; font-weight: 800; font-size: 14px; display: grid; place-items: center; }
+      .episode.watched h4 { color: var(--muted); }
+      .episode.watched .num { color: #46d369; }
+      .episode .thumb .progress-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
 
       /* ------------------------------------------------------------- cards */
 
