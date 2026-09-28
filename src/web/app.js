@@ -777,6 +777,7 @@ class Player {
   // ---- lifecycle
 
   open(stream, meta, { startAt = 0, subtitle = '', streams = [], next = null } = {}) {
+    this.closed = false
     this.baseStream = stream
     this.meta = meta
     this.stream = this.preferredAudio(stream, meta)
@@ -810,7 +811,11 @@ class Player {
     this.trick = null
     this.hidePreview()
     this.save(true)
+    // Emptying the element resets its clock to zero and fires pause and
+    // timeupdate; a save from those would record the last stream's start.
+    this.closed = true
     this.pendingSeek = null
+    this.clearTracks()
     this.video.pause()
     this.video.removeAttribute('src')
     this.video.load()
@@ -824,14 +829,16 @@ class Player {
   /** (Re)open the source at an absolute time. */
   load(at) {
     clearTimeout(this.seekTimer)
-    this.pendingSeek = null
     const seekable = this.stream.seekable
     const token = (this.loadToken = (this.loadToken ?? 0) + 1)
     this.root.classList.add('buffering')
 
     const open = (from) => {
       if (token !== this.loadToken) return // superseded by a newer load
+      this.pendingSeek = null
       this.offset = seekable ? 0 : from
+      // Old tracks go before the source changes, or their cues stay drawn.
+      this.clearTracks()
       const join = this.stream.url.includes('?') ? '&' : '?'
       // A hair past the keyframe, so ffmpeg's "last keyframe at or before"
       // lands on it rather than the one before through rounding.
@@ -1038,9 +1045,20 @@ class Player {
     else this.root.requestFullscreen?.().catch(() => {})
   }
 
-  setupTracks() {
+  /**
+   * Remove every subtitle track. Each is disabled first: webOS's Chromium
+   * keeps drawing the cues of a track that is removed while still showing,
+   * on top of whatever plays next, until the app is closed.
+   */
+  clearTracks() {
+    const tracks = this.video.textTracks
+    for (let i = 0; i < tracks.length; i++) tracks[i].mode = 'disabled'
     for (const t of [...this.video.querySelectorAll('track')]) t.remove()
     this.activeTrack = -1
+  }
+
+  setupTracks() {
+    this.clearTracks()
     let forcedIndex = -1
 
     ;(this.stream.subtitles ?? []).forEach((track, i) => {
@@ -1456,7 +1474,8 @@ class Player {
   }
 
   save(force = false) {
-    if (!this.stream?.mediaId) return
+    if (this.closed || !this.stream?.mediaId) return
+    if (!force && this.pendingSeek !== null && this.pendingSeek !== undefined) return
     const t = this.time()
     if (!force && Math.abs(t - this.lastSaved) < 10) return
     this.lastSaved = t
