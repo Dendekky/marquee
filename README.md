@@ -399,14 +399,18 @@ specific; on the roadmap).
 DLNA cannot carry the UI, only a folder tree. For Marquee's own interface on
 an LG TV, `tv/webos/` is a webOS app: a small connect screen that remembers
 the server address, checks it answers, and hands the screen to the web UI —
-so the TV always runs the current version with no repackaging.
+so the TV always runs the current version with no repackaging. If the
+remembered address stops answering (typically the PC got a new DHCP lease
+after a reboot), the screen sweeps the same subnet for a Marquee server and
+remembers the one it finds; a DHCP reservation for the server PC in the
+router avoids even that wait.
 
 ```bash
 npm install -g @webos-tools/cli
 ares-package tv/webos -o dist                 # -> dist/com.marquee.tv_<ver>_all.ipk
 ares-setup-device                             # add the TV: its IP, port 9922, passphrase from Developer Mode
 ares-novacom --device tv --getkey             # once, with the Developer Mode passphrase
-ares-install --device tv dist/com.marquee.tv_0.1.0_all.ipk
+ares-install --device tv dist/com.marquee.tv_0.1.3_all.ipk
 ares-launch  --device tv com.marquee.tv
 ```
 

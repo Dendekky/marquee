@@ -32,7 +32,7 @@
       </form>
     </main>
     <script>
-      var DEFAULT = 'http://192.168.86.51:8080'
+      var DEFAULT = 'http://192.168.86.59:8080'
       var status = document.getElementById('status')
       var form = document.getElementById('form')
       var addr = document.getElementById('addr')
@@ -62,6 +62,49 @@
       // app after standby or a trip to the Home screen, its network stack can
       // take a few seconds to come back, and a single failed attempt would
       // strand the viewer on the address form for no reason.
+      // No answer at the remembered address? The PC running the server may
+      // have come back from a reboot with a new DHCP lease. Sweep the same
+      // /24 for anything answering /api/status on the same port, and connect
+      // to the first hit (which then becomes the remembered address).
+      var sweeping = false
+      function subnetOf(base) {
+        var host = (base.split('//')[1] || '').split('/')[0]
+        var ip = host.split(':')[0]
+        var port = host.indexOf(':') > 0 ? host.split(':')[1] : '80'
+        var parts = ip.split('.')
+        if (parts.length !== 4 || parts.some(function (p) { return p === '' || isNaN(p) })) return null
+        return { prefix: parts.slice(0, 3).join('.'), self: +parts[3], port: port }
+      }
+      function sweep(base) {
+        var net = subnetOf(base) || subnetOf(DEFAULT)
+        if (!net || sweeping) return false
+        sweeping = true
+        status.textContent = 'Looking for Marquee on your network…'
+        var hosts = []
+        for (var i = 1; i < 255; i++) if (i !== net.self) hosts.push(i)
+        var found = null, running = 0
+        function finish() {
+          sweeping = false
+          if (active !== base) return
+          if (found) connect(found)
+          else setTimeout(function () { tryOnce(base) }, 1000)
+        }
+        function next() {
+          if (found || active !== base || !hosts.length) { if (running === 0) finish(); return }
+          var candidate = 'http://' + net.prefix + '.' + hosts.shift() + ':' + net.port
+          running += 1
+          var ctrl = 'AbortController' in window ? new AbortController() : null
+          var timer = setTimeout(function () { if (ctrl) ctrl.abort() }, 1500)
+          fetch(candidate + '/api/status', ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.json() : null })
+            .then(function (body) { if (body && body.libraries && !found) found = candidate })
+            .catch(function () {})
+            .then(function () { clearTimeout(timer); running -= 1; next() })
+        }
+        for (var k = 0; k < 24; k++) next()
+        return true
+      }
+
       var attempt = 0
       var active = null
       function connect(base) {
@@ -87,8 +130,9 @@
           .catch(function () {
             clearTimeout(timer)
             if (active !== base) return
+            if ((attempt === 2 || attempt === 8) && sweep(base)) return
             if (attempt < 12) setTimeout(function () { tryOnce(base) }, 2500)
-            else showForm('Could not reach Marquee at ' + base + '. Is the server running?')
+            else showForm('Could not find Marquee at ' + base + ' or anywhere on its network. Is the server running?')
           })
       }
       // Hand over to the server's UI. If the page is somehow still here a few
@@ -103,10 +147,10 @@
       // Coming back to the foreground while still on this screen: probe again
       // right away rather than waiting out the retry timer.
       document.addEventListener('visibilitychange', function () {
-        if (!document.hidden && active && form.hidden) tryOnce(active)
+        if (!document.hidden && active && form.hidden && !sweeping) tryOnce(active)
       })
       document.addEventListener('webOSRelaunch', function () {
-        if (active && form.hidden) tryOnce(active)
+        if (active && form.hidden && !sweeping) tryOnce(active)
       })
 
       form.addEventListener('submit', function (e) {
