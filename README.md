@@ -410,7 +410,7 @@ npm install -g @webos-tools/cli
 ares-package tv/webos -o dist                 # -> dist/com.marquee.tv_<ver>_all.ipk
 ares-setup-device                             # add the TV: its IP, port 9922, passphrase from Developer Mode
 ares-novacom --device tv --getkey             # once, with the Developer Mode passphrase
-ares-install --device tv dist/com.marquee.tv_0.1.3_all.ipk
+ares-install --device tv dist/com.marquee.tv_0.1.4_all.ipk
 ares-launch  --device tv com.marquee.tv
 ```
 

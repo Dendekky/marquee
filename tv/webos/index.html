@@ -33,7 +33,7 @@
     </main>
     <script>
       var DEFAULT = 'http://192.168.86.59:8080'
-      var status = document.getElementById('status')
+      var statusEl = document.getElementById('status')
       var form = document.getElementById('form')
       var addr = document.getElementById('addr')
 
@@ -48,8 +48,8 @@
       }
       function showForm(message) {
         active = null
-        status.textContent = message
-        status.className = 'status err'
+        statusEl.textContent = message
+        statusEl.className = 'status err'
         form.hidden = false
         addr.value = saved()
         addr.focus()
@@ -79,11 +79,13 @@
         var net = subnetOf(base) || subnetOf(DEFAULT)
         if (!net || sweeping) return false
         sweeping = true
-        status.textContent = 'Looking for Marquee on your network…'
+        console.log('marquee: sweeping ' + net.prefix + '.0/24 port ' + net.port)
+        statusEl.textContent = 'Looking for Marquee on your network…'
         var hosts = []
         for (var i = 1; i < 255; i++) if (i !== net.self) hosts.push(i)
         var found = null, running = 0
         function finish() {
+          console.log('marquee: sweep finished, found ' + (found || 'nothing'))
           sweeping = false
           if (active !== base) return
           if (found) connect(found)
@@ -110,14 +112,14 @@
       function connect(base) {
         active = base
         attempt = 0
-        status.className = 'status'
+        statusEl.className = 'status'
         form.hidden = true
         tryOnce(base)
       }
       function tryOnce(base) {
         if (active !== base) return
         attempt += 1
-        status.textContent = 'Connecting to ' + base + (attempt > 1 ? ' (attempt ' + attempt + ')' : '') + '…'
+        statusEl.textContent = 'Connecting to ' + base + (attempt > 1 ? ' (attempt ' + attempt + ')' : '') + '…'
         var ctrl = 'AbortController' in window ? new AbortController() : null
         var timer = setTimeout(function () { if (ctrl) ctrl.abort() }, 4000)
         fetch(base + '/api/status', ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' })
@@ -138,7 +140,7 @@
       // Hand over to the server's UI. If the page is somehow still here a few
       // seconds later, insist.
       function go(base) {
-        status.textContent = 'Loading…'
+        statusEl.textContent = 'Loading…'
         var target = base + '/'
         window.location.replace(target)
         setTimeout(function () { window.location.href = target }, 5000)
