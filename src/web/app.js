@@ -520,6 +520,11 @@ async function detail(type, id) {
     </div>`
 
   view.replaceChildren(hero)
+  hero.querySelector('.back').addEventListener('click', (e) => {
+    e.preventDefault()
+    if (history.length > 1) history.back()
+    else location.hash = '#/'
+  })
   const actions = hero.querySelector('#d-actions')
   if (meta.cast?.length) view.append(castRow(meta.cast))
   const alike = rail('More like this', meta.similar ?? [])
@@ -1844,13 +1849,22 @@ document.addEventListener('keydown', (e) => {
 document.body.classList.toggle('tv', IS_TV)
 
 if (IS_TV) {
+  // A new page must leave the remote somewhere sensible: on its primary
+  // action when it has one. That button arrives a beat after the page shell
+  // (it waits on the stream list and progress), so focus that landed on the
+  // shell's first link in the meantime -- the small Back link -- is moved on
+  // when the button appears. Left there, the big Play button looks selected
+  // while OK actually fires Back.
+  const provisional = () => {
+    const a = document.activeElement
+    return !a || a === document.body || a.classList.contains('back')
+  }
   const observer = new MutationObserver(() => {
-    if (document.activeElement === document.body || !document.activeElement) {
-      const target = view.querySelector('.btn.primary') ?? view.querySelector(FOCUSABLE)
-      target?.focus({ preventScroll: true })
-    }
+    if (!provisional()) return
+    const target = view.querySelector('.btn.primary') ?? view.querySelector(FOCUSABLE)
+    if (target && target !== document.activeElement) target.focus({ preventScroll: true })
   })
-  observer.observe(view, { childList: true })
+  observer.observe(view, { childList: true, subtree: true })
 }
 
 window.addEventListener('hashchange', route)
