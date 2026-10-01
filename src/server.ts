@@ -13,6 +13,7 @@ import { detectHwaccel, ffmpegAvailable } from './stream/detect.ts'
 import { serveFile } from './stream/direct.ts'
 import { serveTranscode } from './stream/transcode.ts'
 import { keyframeBefore } from './stream/seek.ts'
+import { streamStart } from './stream/tsstart.ts'
 import { trickplay, trickplaySheet } from './stream/trickplay.ts'
 import { cachedImage, contentTypeFor, localiseImageUrls } from './stream/images.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
@@ -127,6 +128,18 @@ app.get('/api/seekpoint/:mediaId', async (request, reply) => {
   const t = Number((request.query as { t?: string }).t ?? 0)
   const at = await keyframeBefore(row.path, Number.isFinite(t) ? t : 0)
   return { t: at, requested: t }
+})
+
+/**
+ * Where a piped stream's picture began, measured from the bytes ffmpeg wrote
+ * (tsstart.ts). 202 while the first video packet has not gone out yet.
+ */
+app.get('/api/streamstart/:sid', async (request, reply) => {
+  const { sid } = request.params as { sid: string }
+  const row = streamStart(sid)
+  if (!row) return reply.code(404).send({ error: 'Unknown stream' })
+  if (row.pts === undefined) return reply.code(202).send({ pending: true })
+  return { pts: row.pts }
 })
 
 // The thumbnail cache is keyed by size and mtime, which the in-memory row cache does not carry.

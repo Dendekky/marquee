@@ -253,6 +253,18 @@ function castRow(cast) {
 const PARKED = 3_600_000
 
 /** What makes two subtitle tracks "the same choice" across releases: language, and whether it is the SDH/HI one. */
+/**
+ * A per-device correction added to every subtitle cue. A TV's picture runs
+ * behind its clock by its own processing latency, the same amount for every
+ * title, so it is set once here rather than per file.
+ */
+function deviceLead() {
+  try { const v = Number(localStorage.getItem('marquee.cue.device')); return Number.isFinite(v) ? v : 0 } catch { return 0 }
+}
+function setDeviceLead(v) {
+  try { localStorage.setItem('marquee.cue.device', String(Math.round(v * 1000) / 1000)) } catch {}
+}
+
 const trackKey = (t) => `${(t?.lang || '').toLowerCase()}|${t?.hi ? 1 : 0}`
 
 const CUE_SIZES = [['small', 'Small', '0.9em'], ['medium', 'Medium', '1.15em'], ['large', 'Large', '1.5em'], ['xl', 'Extra large', '1.9em']]
@@ -847,11 +859,26 @@ class Player {
       this.offset = seekable ? 0 : from
       // Old tracks go before the source changes, or their cues stay drawn.
       this.clearTracks()
+      // ffmpeg shifts a piped stream's timestamps so none are negative, which
+      // leaves the first frame's presentation stamp one reorder delay past
+      // zero. The TV's clock starts at zero, so every cue would land early by
+      // that delay. The server reads the real first stamp off the bytes it
+      // sends; ask for it once the picture is up and fold it into the offset.
+      const sid = IS_TV && !seekable ? Math.random().toString(36).slice(2, 12) : null
       const join = this.stream.url.includes('?') ? '&' : '?'
       // A hair past the keyframe, so ffmpeg's "last keyframe at or before"
       // lands on it rather than the one before through rounding.
-      this.video.src = seekable ? this.stream.url : `${this.stream.url}${from > 0 ? `${join}t=${(from + 0.01).toFixed(3)}` : ''}`
+      const params = [from > 0 ? `t=${(from + 0.01).toFixed(3)}` : '', sid ? `sid=${sid}` : ''].filter(Boolean)
+      this.video.src = seekable ? this.stream.url : `${this.stream.url}${params.length ? join + params.join('&') : ''}`
       this.setupTracks()
+      if (sid) {
+        const ask = (n) => api(`/api/streamstart/${sid}`).then((r) => {
+          if (token !== this.loadToken) return
+          if (typeof r?.pts === 'number') { if (r.pts >= 0 && r.pts < 1) { this.offset = from - r.pts; this.applySync() } }
+          else if (n < 6) setTimeout(() => ask(n + 1), 500)
+        }).catch(() => {})
+        this.video.addEventListener('loadeddata', () => ask(0), { once: true })
+      }
       this.video.play().catch(() => {})
       if (seekable && at > 0) {
         this.video.addEventListener('loadedmetadata', () => (this.video.currentTime = at), { once: true })
@@ -1135,7 +1162,7 @@ class Player {
     // before the offset is parked far past the end of any film: a zero-length
     // cue would be the natural choice, but webOS's Chromium shows zero-length
     // cues permanently, all of them at once.
-    const shift = this.offset
+    const shift = this.offset - deviceLead()
     for (const cue of track.cues) {
       if (!cue._baked) cue._baked = [cue.startTime, cue.endTime]
       const [bs, be] = cue._baked
@@ -1211,6 +1238,9 @@ class Player {
 
   fillSyncControls(box) {
     const { offset, rate } = this.sync
+    // Rebuilding the panel would drop focus to nowhere; remember which button had it.
+    const had = box.contains(document.activeElement) ? { ...document.activeElement.dataset } : null
+    const dev = deviceLead()
     const AHEAD = (25 / 23.976).toFixed(5) // text authored at 25 fps, video is 23.976
     const BEHIND = (23.976 / 25).toFixed(5) // the reverse
 
@@ -1234,16 +1264,34 @@ class Player {
       <div class="sync-row">
         <button data-reset>Reset</button>
         <span class="hint">g / h nudge 0.1 s · G / H 0.5 s</span>
+      </div>
+      <h5>This ${IS_TV ? 'TV' : 'device'} <span class="hint">added to every title played here</span></h5>
+      <div class="sync-row">
+        <button data-d="-0.1" title="Subtitles 0.1 s earlier on this device, for every title">−0.1</button>
+        <span class="val">${dev > 0 ? '+' : ''}${dev.toFixed(1)}s</span>
+        <button data-d="0.1" title="Subtitles 0.1 s later on this device, for every title">+0.1</button>
       </div>`
 
     box.querySelectorAll('button').forEach((b) =>
       b.addEventListener('click', () => {
         if (b.dataset.o) this.nudgeSync({ offset: Number(b.dataset.o) })
+        else if (b.dataset.d) {
+          setDeviceLead(deviceLead() + Number(b.dataset.d))
+          this.applySync()
+          const v = deviceLead()
+          this.toast(`This ${IS_TV ? 'TV' : 'device'}: subtitles ${v > 0 ? '+' : ''}${v.toFixed(1)}s`)
+          this.refreshSyncControls()
+        }
         else if (b.dataset.r) this.nudgeSync({ rate: Number(b.dataset.r) })
         else if (b.dataset.rate) this.setSync(this.sync.offset, Number(b.dataset.rate))
         else this.setSync(0, 1)
       }),
     )
+    if (had) {
+      const key = Object.keys(had)[0]
+      const again = key && box.querySelector(`button[data-${key}="${had[key]}"]`)
+      ;(again ?? box.querySelector('button'))?.focus()
+    }
   }
 
   cycleTrack() {

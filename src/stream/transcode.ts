@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { config } from '../config.ts'
+import { STREAM_ID, TsStartProbe, openStreamStart, recordStreamStart } from './tsstart.ts'
 import type { PlaybackPlan } from './compat.ts'
 
 /**
@@ -178,7 +179,7 @@ export async function serveTranscode(
   audioIndex: number = 0,
   source: { hdr?: boolean | number | null } = {},
 ): Promise<void> {
-  const q = request.query as { t?: string; x?: string }
+  const q = request.query as { t?: string; x?: string; sid?: string }
   const seek = Number(q.t ?? 0)
   const variant = q.x && q.x in MUX_VARIANTS ? q.x : 'default'
   const args = buildArgs(path, plan, Number.isFinite(seek) && seek > 0 ? seek : 0, videoCodec, variant, audioIndex, source)
@@ -228,6 +229,22 @@ export async function serveTranscode(
   // Explicitly not seekable: advertising ranges we cannot honour makes players
   // issue range requests and then stall when the response ignores them.
   reply.header('Accept-Ranges', 'none')
+
+  // The client may ask where this stream's picture starts (see tsstart.ts).
+  // Tapping the pipe here costs nothing once the first video PES has passed.
+  const sid = q.sid && STREAM_ID.test(q.sid) && outputFormat(plan, variant) === 'mpegts' ? q.sid : null
+  if (sid) {
+    openStreamStart(sid)
+    const probe = new TsStartProbe()
+    const tap = (chunk: Buffer) => {
+      const pts = probe.feed(chunk)
+      if (probe.done) {
+        child.stdout.off('data', tap)
+        if (pts !== undefined) recordStreamStart(sid, pts)
+      }
+    }
+    child.stdout.on('data', tap)
+  }
 
   return reply.send(child.stdout)
 }
