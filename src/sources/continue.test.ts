@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { pickNextEpisode, isFinished } from './continue.ts'
+import { pickNextEpisode, isFinished, onePerSeries } from './continue.ts'
 
 const ep = (id: number, season: number, episode: number, duration = 1800) => ({ id, season, episode, duration, title: `E${episode}`, title_key: `show:s${season}e${episode}` })
 const eps = [ep(1, 1, 1), ep(2, 1, 2), ep(3, 1, 3), ep(4, 2, 1)]
@@ -55,4 +55,14 @@ test('release debris is not an episode title', async () => {
 test('a leading separator left by the file name is dropped', async () => {
   const { episodeTitle } = await import('./continue.ts')
   assert.equal(episodeTitle('- Everybody Hates Snow Day', 13), 'Everybody Hates Snow Day')
+})
+
+test('Continue Watching shows a series once, at the episode touched last', () => {
+  const rows = [
+    { id: 'e3', seriesId: 'local:series:Pluribus', at: 3 },
+    { id: 'film', at: 2 },
+    { id: 'e1', seriesId: 'local:series:Pluribus', at: 1 },
+    { id: 's2e1', seriesId: 'local:series:Severance', at: 0 },
+  ]
+  assert.deepEqual(onePerSeries(rows).map((r) => r.id), ['e3', 'film', 's2e1'])
 })

@@ -172,10 +172,26 @@ export function nextUp(): ContinueEntry[] {
  * through, and not marked watched. Derived from `progress` on every call
  * rather than stored, so it can never drift from the truth.
  */
+/**
+ * One row per show. A viewer who has three episodes of a series half-watched
+ * is watching one series, not three things; the row is the episode they
+ * touched last, which is where they would pick it up. Films pass through.
+ * Entries must arrive most recent first.
+ */
+export function onePerSeries<T extends { seriesId?: string }>(entries: T[]): T[] {
+  const seen = new Set<string>()
+  return entries.filter((e) => {
+    if (!e.seriesId) return true
+    if (seen.has(e.seriesId)) return false
+    seen.add(e.seriesId)
+    return true
+  })
+}
+
 export function continueWatching(): ContinueEntry[] {
   const pad = (n: number | null) => String(n ?? 0).padStart(2, '0')
 
-  return (query.all() as unknown as Row[]).map((r) => {
+  return onePerSeries((query.all() as unknown as Row[]).map((r) => {
     const episode = r.kind === 'episode'
     return {
       mediaId: r.mediaId,
@@ -189,5 +205,5 @@ export function continueWatching(): ContinueEntry[] {
       poster: r.poster ?? `/api/thumb/${r.mediaId}`,
       backdrop: r.backdrop ?? `/api/thumb/${r.mediaId}`,
     }
-  })
+  }))
 }
