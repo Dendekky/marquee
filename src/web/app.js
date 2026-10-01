@@ -252,6 +252,9 @@ function castRow(cast) {
 /** Where cues that can no longer occur are moved to: a thousand hours in. */
 const PARKED = 3_600_000
 
+/** What makes two subtitle tracks "the same choice" across releases: language, and whether it is the SDH/HI one. */
+const trackKey = (t) => `${(t?.lang || '').toLowerCase()}|${t?.hi ? 1 : 0}`
+
 const CUE_SIZES = [['small', 'Small', '0.9em'], ['medium', 'Medium', '1.15em'], ['large', 'Large', '1.5em'], ['xl', 'Extra large', '1.9em']]
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
 
@@ -1094,10 +1097,14 @@ class Player {
     // A remembered choice from another film may point past what this one has.
     if (index >= (this.stream.subtitles?.length ?? 0)) index = -1
     for (let i = 0; i < tracks.length; i++) tracks[i].mode = i === index ? 'showing' : 'disabled'
-    try { localStorage.setItem('marquee.cc', index < 0 ? 'off' : String(index)) } catch {}
-
     this.activeTrack = index
     const info = this.stream.subtitles?.[index]
+    // Remembered by position (for the next episode of the same release) and
+    // by language (for everything else, where positions mean nothing).
+    try {
+      localStorage.setItem('marquee.cc', index < 0 ? 'off' : String(index))
+      localStorage.setItem('marquee.cc.lang', index < 0 ? 'off' : trackKey(info))
+    } catch {}
     // The served VTT already has the saved correction baked in. That is the
     // baseline every live nudge is computed against.
     this.syncBase = { offset: info?.offset ?? 0, rate: info?.rate ?? 1 }
@@ -1249,9 +1256,9 @@ class Player {
 
   // ---- menus
 
-  openMenu(kind) {
+  openMenu(kind, opts = {}) {
     const menu = $('p-menu')
-    if (menu.dataset.kind === kind && menu.classList.contains('open')) {
+    if (!opts.rerender && menu.dataset.kind === kind && menu.classList.contains('open')) {
       menu.classList.remove('open')
       return
     }
@@ -1273,7 +1280,29 @@ class Player {
         menu.append(b)
       }
       add('Off', -1)
-      ;(this.stream.subtitles ?? []).forEach((t, i) => add(t.label, i))
+      // A studio release can carry forty languages. Show the likely ones --
+      // English, the TV's own language, whatever was chosen last -- and fold
+      // the rest behind one button, so the viewer is not scrolling through
+      // Lithuanian to find the SDH track.
+      const subs = this.stream.subtitles ?? []
+      const likely = new Set(['en', (navigator.language || 'en').slice(0, 2).toLowerCase()])
+      try { const k = localStorage.getItem('marquee.cc.lang'); if (k && k !== 'off') likely.add(k.split('|')[0]) } catch {}
+      const indexed = subs.map((t, i) => ({ t, i }))
+      const fold = subs.length > 8 && !opts.all
+      const shown = fold ? indexed.filter(({ t, i }) => likely.has((t.lang || '').toLowerCase()) || i === this.activeTrack) : indexed
+      const hidden = indexed.filter((x) => !shown.includes(x))
+      shown.forEach(({ t, i }) => add(t.label, i))
+      if (fold && hidden.length) {
+        const more = document.createElement('button')
+        more.className = 'more'
+        more.textContent = `More languages (${hidden.length})`
+        more.addEventListener('click', () => {
+          this.openMenu('cc', { rerender: true, all: true })
+          const first = hidden[0] && [...menu.querySelectorAll('button')].find((b) => b.textContent === hidden[0].t.label)
+          ;(first ?? menu.querySelector('button'))?.focus()
+        })
+        menu.append(more)
+      }
       if (this.activeTrack >= 0) menu.append(this.syncControls())
 
       // Appearance: size cycles, background toggles; both remembered on the device.
@@ -1352,7 +1381,7 @@ class Player {
     }
 
     menu.classList.add('open')
-    menu.querySelector('button')?.focus()
+    ;(menu.querySelector('button[aria-checked="true"]') ?? menu.querySelector('button'))?.focus()
   }
 
   /**
@@ -1504,7 +1533,14 @@ class Player {
       // Restore the viewer's last subtitle choice and volume.
       try {
         const cc = localStorage.getItem('marquee.cc')
-        if (cc !== null && cc !== 'off') this.selectTrack(Number(cc))
+        const want = localStorage.getItem('marquee.cc.lang')
+        if (want === 'off' || cc === 'off') { /* viewer turned them off */ }
+        else {
+          const subs = this.stream.subtitles ?? []
+          const byLang = want ? subs.findIndex((t) => trackKey(t) === want) : -1
+          if (byLang >= 0) this.selectTrack(byLang)
+          else if (cc !== null) this.selectTrack(Number(cc))
+        }
         const vol = localStorage.getItem('marquee.volume')
         if (vol !== null) this.setVolume(Number(vol))
       } catch {}
@@ -1802,6 +1838,15 @@ function moveFocus(direction, root = document) {
 function reveal(el) {
   const behavior = IS_TV ? 'auto' : 'smooth'
   const r = el.getBoundingClientRect()
+
+  // Inside a scrolling menu the panel moves, not the page.
+  const menu = el.closest('.menu')
+  if (menu) {
+    const mr = menu.getBoundingClientRect()
+    if (r.top < mr.top) menu.scrollTop += r.top - mr.top - 8
+    else if (r.bottom > mr.bottom) menu.scrollTop += r.bottom - mr.bottom + 8
+    return
+  }
 
   const rail = el.closest('.rail')
   if (rail) {
