@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { retime } from './retime.ts'
+import { retime, rebase } from './retime.ts'
 
 const doc = [
   'WEBVTT',
@@ -46,4 +46,13 @@ test('rate stretches times proportionally', () => {
 test('hours above 99 do not break the format', () => {
   const out = retime('WEBVTT\n\n100:00:00.000 --> 100:00:01.000\nx\n', 0, 1.0001)
   assert.match(out, /^100:00:36\.000 --> 100:00:37\.000$/m)
+})
+
+test('rebase moves cues onto a stream that starts mid-file', () => {
+  const vtt = 'WEBVTT\n\n00:00:08.000 --> 00:00:13.000\nOfficial YIFY movies site\n\n00:52:58.500 --> 00:53:02.000 line:90%\nstill running\n\n00:53:10.000 --> 00:53:12.000\nlater\n'
+  const out = rebase(vtt, 3180_000)
+  assert.ok(!out.includes('YIFY'), 'a cue already over is dropped')
+  assert.ok(out.includes('00:00:00.000 --> 00:00:02.000 line:90%'), `a running cue is clipped to zero: ${out}`)
+  assert.ok(out.includes('00:00:10.000 --> 00:00:12.000'), 'later cues shift')
+  assert.equal(rebase(vtt, 0), vtt)
 })

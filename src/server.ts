@@ -15,6 +15,7 @@ import { serveFile } from './stream/direct.ts'
 import { serveTranscode } from './stream/transcode.ts'
 import { keyframeBefore } from './stream/seek.ts'
 import { streamStart } from './stream/tsstart.ts'
+import { rebase } from './stream/retime.ts'
 import { trickplay, trickplaySheet } from './stream/trickplay.ts'
 import { cachedImage, contentTypeFor, localiseImageUrls } from './stream/images.ts'
 import { getSubtitleVtt } from './stream/subtitle.ts'
@@ -229,11 +230,14 @@ app.get('/api/subtitle/:id', async (request, reply) => {
   const { id } = request.params as { id: string }
   const vtt = await getSubtitleVtt(Number(id))
   if (!vtt) return reply.code(404).send({ error: 'Subtitle unavailable' })
+  // `o`: the file time at which the player's stream (and clock) starts.
+  const o = Number((request.query as { o?: string }).o ?? 0)
+  const served = Number.isFinite(o) && o > 0 && o < 86400 ? rebase(typeof vtt === 'string' ? vtt : vtt.toString('utf8'), Math.round(o * 1000)) : vtt
 
   return reply
     .header('Content-Type', 'text/vtt; charset=utf-8')
     .header('Cache-Control', 'public, max-age=86400')
-    .send(vtt)
+    .send(served)
 })
 
 const writeSubtitleSync = db.prepare('UPDATE subtitle SET offset_ms = ?, rate = ? WHERE id = ?')

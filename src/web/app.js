@@ -1110,6 +1110,8 @@ class Player {
 
   setupTracks() {
     this.clearTracks()
+    // What the served files are based on; applySync only handles the difference.
+    this.tracksOffset = this.stream.seekable ? 0 : this.offset
     let forcedIndex = -1
 
     ;(this.stream.subtitles ?? []).forEach((track, i) => {
@@ -1117,12 +1119,17 @@ class Player {
       el.kind = 'subtitles'
       el.label = track.label
       if (track.lang) el.srclang = track.lang
-      el.src = track.url
+      // The server re-bases the cues onto this stream's start, so they parse
+      // already correct; the page never has to retime a whole file (a TV
+      // browser can hand over a cue list before it has finished filling it).
+      el.src = this.tracksOffset > 0 ? `${track.url}${track.url.includes('?') ? '&' : '?'}o=${this.tracksOffset.toFixed(3)}` : track.url
       el.dataset.id = track.id
       // Cues only exist once the file has loaded. Re-apply any live correction
       // at that point, or a nudge made while buffering would be lost.
       el.addEventListener('load', () => {
         if (this.activeTrack === i) this.applySync()
+        // Cues can still be arriving after 'load' on some engines; sweep again.
+        for (const ms of [400, 1500]) setTimeout(() => { if (this.activeTrack === i) this.applySync() }, ms)
       })
       this.video.append(el)
       if (track.forced && forcedIndex < 0) forcedIndex = i
@@ -1139,7 +1146,8 @@ class Player {
     const tracks = this.video.textTracks
     // A remembered choice from another film may point past what this one has.
     if (index >= (this.stream.subtitles?.length ?? 0)) index = -1
-    for (let i = 0; i < tracks.length; i++) tracks[i].mode = i === index ? 'showing' : 'disabled'
+    // Hidden, not showing: it loads, applySync retimes it, and only then does it appear.
+    for (let i = 0; i < tracks.length; i++) tracks[i].mode = i === index ? 'hidden' : 'disabled'
     this.activeTrack = index
     const info = this.stream.subtitles?.[index]
     // Remembered by position (for the next episode of the same release) and
@@ -1169,13 +1177,14 @@ class Player {
     const track = this.video.textTracks[i]
     if (!track?.cues) return
 
-    // webOS keeps drawing the box of a cue whose times change under it while
-    // its track is showing (the same quirk as a track removed while showing).
-    // So the track goes dark for the retiming and comes back a frame later;
-    // the viewer sees at most a blink, never a line from somewhere else.
-    const i0 = i
-    const dark = IS_TV && track.mode === 'showing'
-    if (dark) track.mode = 'disabled'
+    // Cues are never retimed while on screen: webOS keeps drawing the box of
+    // a cue whose times change under it, and a cue from the wrong part of
+    // the film can be left standing under the live ones. The track is hidden
+    // for the pass and shown at the end -- and never shown at all until its
+    // file has fully loaded, so raw file times are never displayed.
+    const el = this.video.querySelectorAll('track')[i]
+    if (el && el.readyState < 2) return // the load listener will call again
+    if (track.mode === 'showing') track.mode = 'hidden'
 
     const { offset: o0, rate: r0 } = this.syncBase
     const { offset, rate } = this.sync
@@ -1186,8 +1195,8 @@ class Player {
     // before the offset is parked far past the end of any film: a zero-length
     // cue would be the natural choice, but webOS's Chromium shows zero-length
     // cues permanently, all of them at once.
-    const shift = this.offset - deviceLead()
-    for (const cue of track.cues) {
+    const shift = this.offset - (this.tracksOffset ?? 0) - deviceLead()
+    for (const cue of Array.from(track.cues)) {
       if (!cue._baked) cue._baked = [cue.startTime, cue.endTime]
       const [bs, be] = cue._baked
       const start = ((bs - o0) / r0) * rate + offset - shift
@@ -1196,11 +1205,7 @@ class Player {
       cue.startTime = Math.max(0, start)
       cue.endTime = Math.max(cue.startTime + 0.05, end)
     }
-    if (dark) {
-      setTimeout(() => {
-        if (this.activeTrack === i0 && this.video.textTracks[i0] === track && track.mode === 'disabled') track.mode = 'showing'
-      }, 40)
-    }
+    if (this.activeTrack === i) track.mode = 'showing'
   }
 
   nudgeSync({ offset = 0, rate = 0 } = {}) {
@@ -1326,8 +1331,7 @@ class Player {
   cycleTrack() {
     const tracks = this.video.textTracks
     if (!tracks.length) return
-    let current = -1
-    for (let i = 0; i < tracks.length; i++) if (tracks[i].mode === 'showing') current = i
+    const current = this.activeTrack
     this.selectTrack(current + 1 >= tracks.length ? -1 : current + 1)
   }
 
@@ -1349,10 +1353,7 @@ class Player {
       const add = (label, index) => {
         const b = document.createElement('button')
         b.textContent = label
-        let showing = false
-        for (let i = 0; i < tracks.length; i++) if (tracks[i].mode === 'showing' && i === index) showing = true
-        if (index < 0) showing = ![...tracks].some((t) => t.mode === 'showing')
-        b.ariaChecked = String(showing)
+        b.ariaChecked = String(index === this.activeTrack)
         b.addEventListener('click', () => { this.selectTrack(index); menu.classList.remove('open'); $('p-cc').focus() })
         menu.append(b)
       }
