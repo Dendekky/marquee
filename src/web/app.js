@@ -8,6 +8,22 @@ async function api(path, options) {
   return response.json()
 }
 
+/**
+ * The UI is one long-lived page, and a TV app can keep it open for days.
+ * Each time the viewer lands on the home screen (never mid-film) the page
+ * compares the server's UI build with the one it loaded and reloads itself
+ * if the files on disk have changed since.
+ */
+let uiBuild = null
+async function checkUiBuild() {
+  try {
+    const { ui } = await api('/api/status')
+    if (!ui) return
+    if (uiBuild === null) uiBuild = ui
+    else if (ui !== uiBuild && !$('player').classList.contains('open')) location.reload()
+  } catch {}
+}
+
 function post(path, body) {
   return api(path, {
     method: 'POST',
@@ -1805,7 +1821,7 @@ async function route() {
   $('header').classList.toggle('solid', parts[0] !== undefined && parts[0] !== '')
 
   try {
-    if (parts.length === 0) { setActive('home'); search.value = ''; await home() }
+    if (parts.length === 0) { setActive('home'); search.value = ''; await home(); checkUiBuild() }
     else if (parts[0] === 'movies') { setActive('movies'); await browse('movie', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'tv') { setActive('tv'); await browse('series', new URLSearchParams(query ?? '')) }
     else if (parts[0] === 'title' && parts[2]) { setActive(null); await detail(parts[1], decodeURIComponent(parts[2])) }

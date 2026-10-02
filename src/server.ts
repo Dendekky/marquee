@@ -2,6 +2,7 @@ import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
+import { statSync } from 'node:fs'
 import { config } from './config.ts'
 import { db } from './db.ts'
 import { scan } from './scan/scanner.ts'
@@ -414,7 +415,17 @@ app.get('/whoami', async (request, reply) => {
 <h1 style="color:#e5a00d">Marquee sees you</h1><p>${info.ip}</p><p style="font-size:16px;word-break:break-all">${String(info.userAgent ?? 'no user agent')}</p></body>`)
 })
 
+/** Identifies the web UI files currently on disk; a client that loaded an older set reloads itself. */
+function uiBuild(): string {
+  try {
+    return ['app.js', 'index.html'].map((f) => Math.floor(statSync(join(import.meta.dirname, 'web', f)).mtimeMs).toString(36)).join('-')
+  } catch {
+    return 'unknown'
+  }
+}
+
 app.get('/api/status', async () => ({
+  ui: uiBuild(),
   libraries: config.libraries.map((l) => ({ name: l.name, path: l.path, kind: l.kind })),
   hwaccel: config.hwaccel,
   counts: db
