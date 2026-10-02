@@ -1153,6 +1153,14 @@ class Player {
     const track = this.video.textTracks[i]
     if (!track?.cues) return
 
+    // webOS keeps drawing the box of a cue whose times change under it while
+    // its track is showing (the same quirk as a track removed while showing).
+    // So the track goes dark for the retiming and comes back a frame later;
+    // the viewer sees at most a blink, never a line from somewhere else.
+    const i0 = i
+    const dark = IS_TV && track.mode === 'showing'
+    if (dark) track.mode = 'disabled'
+
     const { offset: o0, rate: r0 } = this.syncBase
     const { offset, rate } = this.sync
 
@@ -1171,6 +1179,11 @@ class Player {
       if (end <= 0) { cue.startTime = PARKED; cue.endTime = PARKED + 1; continue }
       cue.startTime = Math.max(0, start)
       cue.endTime = Math.max(cue.startTime + 0.05, end)
+    }
+    if (dark) {
+      setTimeout(() => {
+        if (this.activeTrack === i0 && this.video.textTracks[i0] === track && track.mode === 'disabled') track.mode = 'showing'
+      }, 40)
     }
   }
 
