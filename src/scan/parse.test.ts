@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { numericSuffix, parseName } from './parse.ts'
+import { numericSuffix, parseName, privateTitle } from './parse.ts'
 
 const movies: [string, string, number | undefined][] = [
   ['D:/Movies/The.Matrix.1999.2160p.UHD.BluRay.x265.HDR.DTS-HD.MA.5.1-GROUP.mkv', 'The Matrix', 1999],
@@ -100,4 +100,10 @@ test('numericSuffix: real numbered episodes still parse', () => {
   assert.equal(numericSuffix('demon slayer 001'), 1)
   assert.equal(numericSuffix('shingeki-no-kyojin07-lq'), 7)
   assert.equal(numericSuffix('12'), 12)
+})
+
+test('privateTitle: a locked library keeps file names as they are, minus separators', () => {
+  assert.equal(privateTitle('D:/x/Some Folder/holiday_clip.2019.sample.mp4'), 'holiday clip 2019 sample')
+  assert.equal(privateTitle('D:/x/Already Fine - Part 2.mp4'), 'Already Fine - Part 2')
+  assert.equal(privateTitle('D:/x/___.mp4'), '___')
 })

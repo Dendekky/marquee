@@ -1,9 +1,10 @@
 import { readdir, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, extname, basename, parse, dirname, relative } from 'node:path'
 import { config, type Library } from '../config.ts'
 import { db, episodeKey, titleKey } from '../db.ts'
-import { cleanFolderName, numericSuffix, parseName } from './parse.ts'
+import { cleanFolderName, numericSuffix, parseName, privateTitle } from './parse.ts'
 import { probe } from './probe.ts'
 import { describeSidecar, findSidecars } from './subtitles.ts'
 
@@ -33,7 +34,15 @@ export interface ScanStats {
   orphansRemoved?: number
 }
 
-async function* walk(dir: string, depth = 0): AsyncGenerator<string> {
+/** In a locked library only the filesystem's own housekeeping is skipped. */
+const SYSTEM_DIR = /^(\..*|@eadir|\$recycle\.bin|system volume information)$/i
+
+/**
+ * `everything`: a locked library is taken as it is. The rules that keep
+ * samples, trailers and extras out of a film library would throw away
+ * ordinary clips there.
+ */
+async function* walk(dir: string, depth = 0, everything = false): AsyncGenerator<string> {
   if (depth > 12) return // guard against symlink loops
 
   let entries
@@ -46,11 +55,11 @@ async function* walk(dir: string, depth = 0): AsyncGenerator<string> {
   for (const entry of entries) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (SKIP_DIR.test(entry.name)) continue
-      yield* walk(full, depth + 1)
+      if ((everything ? SYSTEM_DIR : SKIP_DIR).test(entry.name)) continue
+      yield* walk(full, depth + 1, everything)
     } else if (entry.isFile()) {
       if (!VIDEO_EXT.has(extname(entry.name).toLowerCase())) continue
-      if (SKIP_FILE.test(basename(entry.name, extname(entry.name)))) continue
+      if (!everything && SKIP_FILE.test(basename(entry.name, extname(entry.name)))) continue
       yield full
     }
   }
@@ -263,6 +272,23 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
     if (removed.changes) stats.orphansRemoved = Number(removed.changes)
   }
 
+  // A row's kind must agree with its library's lock. When the lock is switched
+  // on or off for a library that is already indexed, its rows are dropped and
+  // indexed again under the new rules, so nothing private lingers in the
+  // catalog and nothing public stays hidden.
+  if (config.libraries.length > 0) {
+    const locked = config.libraries.filter((l) => l.locked).map((l) => l.name)
+    const marks = locked.map(() => '?').join(',')
+    const stale = db
+      .prepare(
+        locked.length
+          ? `DELETE FROM media WHERE (kind = 'private') <> (library IN (${marks}))`
+          : `DELETE FROM media WHERE kind = 'private'`,
+      )
+      .run(...locked)
+    if (stale.changes) stats.orphansRemoved = (stats.orphansRemoved ?? 0) + Number(stale.changes)
+  }
+
   const online: Library[] = []
   for (const lib of config.libraries) {
     if (existsSync(lib.path)) online.push(lib)
@@ -276,7 +302,7 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
   const toProbe: { id: number; path: string; probe: boolean }[] = []
 
   for (const lib of online) {
-    for await (const path of walk(lib.path)) {
+    for await (const path of walk(lib.path, 0, lib.locked)) {
       stats.found++
       seen.add(path)
 
@@ -307,9 +333,13 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
         continue
       }
 
-      const parsed = parseName(path)
-      const key =
-        parsed.kind === 'episode'
+      // A locked library is not parsed for titles, years or episode numbers:
+      // each file is simply itself, named as it is on disk and never grouped.
+      const parsed: { kind: string; title: string; year?: number; seriesTitle?: string; season?: number; episode?: number } =
+        lib.locked ? { kind: 'private', title: privateTitle(path) } : parseName(path)
+      const key = lib.locked
+        ? `private:${createHash('sha1').update(path).digest('hex').slice(0, 16)}`
+        : parsed.kind === 'episode'
           ? episodeKey(parsed.seriesTitle ?? 'unknown', parsed.season ?? 0, parsed.episode ?? 0)
           : titleKey(parsed.title, parsed.year)
 
@@ -355,7 +385,7 @@ export async function scan(options: ScanOptions = {}): Promise<ScanStats> {
 
   // Folder-level series inference runs after every file is indexed: it needs
   // to see a whole folder at once to tell a numbered series from a box set.
-  stats.promotedToEpisodes = inferNumberedSeries(online)
+  stats.promotedToEpisodes = inferNumberedSeries(online.filter((l) => !l.locked))
 
   // Only consider rows belonging to libraries that were actually online.
   if (online.length > 0) {

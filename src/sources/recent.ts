@@ -59,7 +59,7 @@ const query = db.prepare(`
    AND md.key = CASE WHEN m.kind = 'episode'
                      THEN 'series:' || m.series_title
                      ELSE m.title_key END
-  WHERE m.missing = 0
+  WHERE m.missing = 0 AND m.kind IN ('movie', 'episode')
   ORDER BY arrived DESC
   LIMIT ?
 `)

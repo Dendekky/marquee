@@ -62,6 +62,17 @@ function titleCase(s: string): string {
  * digits finds the "360" in "360p" and the "080" in "1080p", silently filing
  * an entire series under one episode number.
  */
+/**
+ * The display name of a file in a locked library: the file name as it is on
+ * disk, minus the extension and the separators people type instead of
+ * spaces. No release-tag stripping and no title-casing -- these are not
+ * releases, and guessing would only mangle them.
+ */
+export function privateTitle(filePath: string): string {
+  const stem = basename(filePath, extname(filePath))
+  return stem.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim() || stem
+}
+
 export function numericSuffix(name: string): number | null {
   const cleaned = clean(name)
   const m = cleaned.match(/(\d{1,3})(?!.*\d)/)

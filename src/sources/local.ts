@@ -496,6 +496,17 @@ function toStream(row: MediaRow, caps: Capabilities, rawCaps?: string): Stream {
   }
 }
 
+/**
+ * How to play one file of a locked library. Addressed by file, not by work:
+ * private files are never grouped, and never reachable through streams().
+ */
+export async function privateStream(id: number, rawCaps?: string): Promise<Stream | null> {
+  const [row] = rows(`SELECT ${COLS} FROM media WHERE id = ? AND kind = 'private' AND missing = 0`, id)
+  if (!row) return null
+  await ensureAudioStreams(row)
+  return toStream(row, parseCaps(rawCaps), rawCaps)
+}
+
 export const localSource: Source = {
   id: SOURCE_ID,
   name: 'Local Library',
@@ -787,7 +798,7 @@ export const localSource: Source = {
     if (!parsed || parsed.kind === 'collection' || parsed.kind === 'series') return []
 
     const found = rows(
-      `SELECT ${COLS} FROM media WHERE title_key = ? AND missing = 0`,
+      `SELECT ${COLS} FROM media WHERE title_key = ? AND missing = 0 AND kind IN ('movie', 'episode')`,
       parsed.value,
     )
     const caps = parseCaps(options.caps)

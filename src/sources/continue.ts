@@ -43,6 +43,7 @@ const query = db.prepare(`
                      THEN 'series:' || m.series_title
                      ELSE m.title_key END
   WHERE p.watched = 0 AND p.position > 30 AND m.missing = 0
+    AND m.kind IN ('movie', 'episode')
     AND (m.duration IS NULL OR p.position < m.duration * 0.95)
   ORDER BY p.updated_at DESC
   LIMIT 20

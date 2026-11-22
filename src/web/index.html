@@ -240,6 +240,36 @@
       }
       .progress-bar > i { display: block; height: 100%; background: var(--accent); }
 
+      /* ----------------------------------------------------------- private */
+
+      .lock-link { display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin-left: -12px; border-radius: 50%; color: var(--muted); }
+      .lock-link:hover, .lock-link.active { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+      .lock-link svg { width: 20px; height: 20px; fill: currentColor; }
+
+      .pin { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 80px var(--gutter) 30px; text-align: center; }
+      .pin .glyph svg { width: 42px; height: 42px; fill: var(--muted); }
+      .pin h1 { margin: 0; font-size: 26px; }
+      .pin-dots { display: flex; gap: 16px; margin: 8px 0 2px; }
+      .pin-dots i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--muted); }
+      .pin-dots i.on { background: var(--text); border-color: var(--text); }
+      .pin-dots.bad { animation: pin-shake 0.35s; }
+      @keyframes pin-shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+      .pin-note { min-height: 22px; margin: 0; color: var(--muted); font-size: 14px; }
+      .pin-note.err { color: #ff6b6b; }
+      .pin-pad { display: grid; grid-template-columns: repeat(3, 78px); gap: 12px; margin-top: 6px; }
+      .pin-pad button { height: 58px; border-radius: 10px; background: var(--surface-2); font-size: 24px; font-weight: 600; }
+      .pin-pad button:hover { background: rgba(255, 255, 255, 0.16); }
+      .pin-pad button:focus { outline: none; background: var(--text); color: #000; }
+
+      .vault-head { padding: 92px var(--gutter) 4px; }
+      .vault-head h1 { margin: 0 0 2px; font-size: 32px; }
+      .vault-head p { margin: 0 0 16px; color: var(--muted); }
+      .vault-head .actions { align-items: center; }
+      .vault-head .chip[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
+      .grid.vault { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); padding-top: 22px; }
+      .row .grid.vault { padding-top: 6px; }
+      .card .len { position: absolute; right: 8px; bottom: 10px; z-index: 2; padding: 2px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.78); color: var(--text); font-size: 12px; font-weight: 600; }
+
       /* ------------------------------------------------------------ detail */
 
       .detail-hero {
@@ -573,7 +603,7 @@
         .poster { padding: 0 0 150%; }
         .card.wide .poster { padding-bottom: 56.25%; }
         .episode .thumb { padding-bottom: 56.25%; }
-        .poster > span { position: absolute; inset: 0; display: grid; place-items: center; padding: 14px; }
+        .poster > span:not([class]) { position: absolute; inset: 0; display: grid; place-items: center; padding: 14px; }
         .episode .thumb img, .episode .thumb svg { position: absolute; top: 0; left: 0; }
         /* Percentage padding resolves against the containing block's width.
            For a card that is the card; for these two it is the whole row, so
@@ -605,6 +635,7 @@
         <a href="#/tv" data-route="tv">TV</a>
       </nav>
       <input class="search" id="search" type="search" placeholder="Search titles, people, genres…" />
+      <a class="lock-link" id="vault-link" href="#/vault" title="Private" aria-label="Private" hidden><svg viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></a>
     </header>
 
     <main id="view"></main>

@@ -8,7 +8,8 @@
     "start": "tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
     "typecheck": "tsc --noEmit",
-    "tidy": "tsx src/tools/tidy.ts"
+    "tidy": "tsx src/tools/tidy.ts",
+    "vault:reset": "tsx src/tools/vault-reset.ts"
   },
   "keywords": [],
   "author": "",

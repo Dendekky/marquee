@@ -74,6 +74,7 @@ const IS_TV = /web0s|webos|smart-?tv|aft[a-z]|firetv|silk|tizen/i.test(navigator
 const ICON = {
   play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
   pause: '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>',
   volume: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
   muted: '<svg viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>',
 }
@@ -812,8 +813,12 @@ class Player {
 
   // ---- lifecycle
 
-  open(stream, meta, { startAt = 0, subtitle = '', streams = [], next = null } = {}) {
+  open(stream, meta, { startAt = 0, subtitle = '', streams = [], next = null, onClose = null } = {}) {
+    // One history entry per sitting, however many items play in it: a queue
+    // that pushed one each would need as many Backs to get out of.
+    const alreadyOpen = this.root.classList.contains('open')
     this.closed = false
+    this.onClose = onClose
     this.baseStream = stream
     this.meta = meta
     this.stream = this.preferredAudio(stream, meta)
@@ -827,11 +832,15 @@ class Player {
     $('p-subtitle').textContent = subtitle
     $('p-next').hidden = !next
     $('p-nextup').classList.remove('show')
+    $('p-nextup-title').textContent = next?.label ?? ''
+    $('p-nextup-img').hidden = !next?.image
+    if (next?.image) $('p-nextup-img').src = next.image
+    else $('p-nextup-img').removeAttribute('src')
 
     this.root.classList.add('open')
     document.documentElement.classList.add('playing')
     document.body.style.overflow = 'hidden'
-    history.pushState({ player: true }, '')
+    if (!alreadyOpen) history.pushState({ player: true }, '')
 
     this.video.playbackRate = 1
     this.renderChapters()
@@ -860,6 +869,9 @@ class Player {
     document.body.style.overflow = ''
     $('p-menu').classList.remove('open')
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    const after = this.onClose
+    this.onClose = null
+    after?.()
   }
 
   /** (Re)open the source at an absolute time. */
@@ -944,7 +956,7 @@ class Player {
     const base = this.baseStream ?? this.stream
     // Remembered per title, so an anime picked in Japanese stays in Japanese
     // next episode, next season, next device.
-    try { localStorage.setItem(`marquee.audio:${this.meta?.name ?? ''}`, track.lang ?? String(track.ix)) } catch {}
+    if (!this.meta?.private) try { localStorage.setItem(`marquee.audio:${this.meta?.name ?? ''}`, track.lang ?? String(track.ix)) } catch {}
     this.switchStream(this.withAudio(base, track.ix))
     this.toast(`Audio: ${track.label}`)
   }
@@ -1404,7 +1416,8 @@ class Player {
       })
       menu.append(sizeBtn, bgBtn)
 
-      if (this.stream.mediaId) {
+      // Never for a private file: the search would send its name to a provider.
+      if (this.stream.mediaId && !this.meta?.private) {
         const find = document.createElement('button')
         find.className = 'find'
         find.textContent = this.stream.subtitles?.length ? 'Find more subtitles online…' : 'Find subtitles online…'
@@ -1626,7 +1639,7 @@ class Player {
     v.addEventListener('ended', () => {
       if (this.stream?.mediaId) post(`/api/progress/${this.stream.mediaId}`, { position: 0, watched: true })
       if (this.next) this.next.play()
-      else this.close()
+      else history.back() // closes through popstate, taking the player's history entry with it
     })
     v.addEventListener('error', () => {
       this.root.classList.remove('buffering')
@@ -1789,6 +1802,385 @@ class Player {
 
 const player = new Player()
 
+// ----------------------------------------------------------------- private
+
+/**
+ * The private library: a locked section behind a four-digit PIN.
+ *
+ * The lock itself is the server's (vault/routes.ts): until the PIN has been
+ * entered it will not list, describe, thumbnail or stream anything in there,
+ * so nothing on this page is "hidden", it simply is not here yet. Leaving the
+ * section locks it again, as does the TV app going to the background.
+ *
+ * Inside, files are shown as they sit on disk: one tile per folder, one per
+ * video, no metadata lookups. A folder plays through from wherever it is
+ * started, each video queueing the next.
+ */
+let pinPad = null // the PIN screen on show, if any: typed digits go to it
+let inVault = false
+let lastVaultPlayed = null
+
+async function readVaultState() {
+  const state = await api('/api/vault/state').catch(() => ({ configured: false }))
+  $('vault-link').hidden = !state.configured
+  return state
+}
+
+function lockVault() {
+  return post('/api/vault/lock', {})
+}
+
+/**
+ * The PIN screen, in one of three modes: 'unlock', 'choose' (first run) and
+ * 'change'. Four digits commit a step without an OK key, since on a TV every
+ * extra press is a trip across the pad. Digits come from the on-screen pad
+ * or straight from a keyboard or the remote's number keys.
+ */
+function pinScreen(mode, state = {}) {
+  const STEPS = {
+    unlock: ['Enter your PIN'],
+    choose: ['Choose a 4-digit PIN', 'Enter it again to confirm'],
+    change: ['Enter your current PIN', 'Choose a new 4-digit PIN', 'Enter the new PIN again'],
+  }[mode]
+
+  view.innerHTML = `
+    <section class="pin">
+      <div class="glyph">${ICON.lock}</div>
+      <h1 id="pin-title"></h1>
+      <div class="pin-dots" id="pin-dots"><i></i><i></i><i></i><i></i></div>
+      <p class="pin-note" id="pin-note"></p>
+      <div class="pin-pad" id="pin-pad">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-d="${n}">${n}</button>`).join('')}
+        <button data-d="back" aria-label="Delete">⌫</button><button data-d="0">0</button><span></span>
+      </div>
+    </section>`
+
+  const el = view.querySelector('.pin')
+  const dots = $('pin-dots')
+  const note = $('pin-note')
+  const got = []
+  let entry = ''
+  let busy = false
+  let blockedUntil = 0
+  let ticker = 0
+
+  const say = (text, err = false) => { note.textContent = text; note.classList.toggle('err', err) }
+  const draw = () => {
+    $('pin-title').textContent = STEPS[got.length]
+    ;[...dots.children].forEach((d, i) => d.classList.toggle('on', i < entry.length))
+  }
+  const refuse = (text) => {
+    entry = ''
+    draw()
+    dots.classList.remove('bad')
+    void dots.offsetWidth // restart the shake
+    dots.classList.add('bad')
+    say(text, true)
+  }
+  /** Too many wrong tries: count the wait down where the viewer can see it. */
+  const block = (seconds) => {
+    blockedUntil = Date.now() + seconds * 1000
+    clearInterval(ticker)
+    const tick = () => {
+      if (!el.isConnected) return clearInterval(ticker)
+      const left = Math.ceil((blockedUntil - Date.now()) / 1000)
+      if (left <= 0) { clearInterval(ticker); say(''); return }
+      say(`Too many wrong tries. Try again in ${fmtTime(left)}.`, true)
+    }
+    tick()
+    ticker = setInterval(tick, 1000)
+  }
+
+  async function commit() {
+    got.push(entry)
+    entry = ''
+    if (got.length < STEPS.length) { say(''); return draw() }
+
+    // The last two entries are a new PIN and its confirmation.
+    if (mode !== 'unlock' && got[got.length - 1] !== got[got.length - 2]) {
+      got.length = mode === 'change' ? 1 : 0
+      return refuse('Those did not match. Try again.')
+    }
+
+    busy = true
+    const [path, body] =
+      mode === 'unlock' ? ['/api/vault/unlock', { pin: got[0] }]
+      : mode === 'choose' ? ['/api/vault/setup', { pin: got[0] }]
+      : ['/api/vault/pin', { current: got[0], next: got[1] }]
+    let status = 0
+    let reply = {}
+    try {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      status = response.status
+      reply = await response.json().catch(() => ({}))
+    } catch {}
+    busy = false
+    if (!el.isConnected) return
+
+    if (status === 200) {
+      pinPad = null
+      if (mode === 'change') { location.replace('#/vault'); return }
+      return route()
+    }
+    got.length = 0
+    refuse(status === 0 ? 'Could not reach the server.' : status === 401 ? 'Wrong PIN.' : reply.error || 'That did not work.')
+    if (reply.retryIn > 0) block(reply.retryIn)
+  }
+
+  const press = (d) => {
+    if (busy || Date.now() < blockedUntil) return
+    if (d === 'back') { entry = entry.slice(0, -1); return draw() }
+    if (entry.length >= 4) return
+    entry += d
+    draw()
+    if (entry.length === 4) commit()
+  }
+
+  $('pin-pad').addEventListener('click', (e) => {
+    const d = e.target.closest('button')?.dataset.d
+    if (d !== undefined) press(d)
+  })
+
+  pinPad = { el, press }
+  draw()
+  if (state.retryIn > 0) block(state.retryIn)
+  view.querySelector('.pin-pad button').focus({ preventScroll: true })
+}
+
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+
+/** A landscape tile: a still from the video (or a folder's first video), a title and a caption. */
+function vaultTile({ href, name, caption, thumb, length, progress, watched, id }) {
+  const el = document.createElement('a')
+  el.className = 'card wide'
+  el.href = href
+  if (id !== undefined) el.dataset.vid = id
+  el.innerHTML = `
+    <div class="poster">
+      <i class="tick" title="Watched"${watched ? '' : ' hidden'}>✓</i>
+      <span>${esc(name)}</span>
+      ${length ? `<b class="len">${esc(length)}</b>` : ''}
+      <div class="progress-bar"${progress ? '' : ' hidden'}><i style="width:${Math.round((progress || 0) * 100)}%"></i></div>
+    </div>
+    <h3>${esc(name)}</h3>
+    <p>${esc(caption)}</p>`
+  if (thumb) {
+    const img = new Image()
+    img.loading = 'lazy'
+    img.alt = ''
+    img.addEventListener('load', () => img.classList.add('loaded'))
+    img.addEventListener('error', () => img.remove())
+    img.src = thumb
+    el.querySelector('.poster').append(img)
+  }
+  return el
+}
+
+const partWay = (v) => (!v.watched && v.duration && v.position > 30 ? Math.min(1, v.position / v.duration) : 0)
+
+function videoTile(v, queue) {
+  const el = vaultTile({
+    href: location.hash,
+    id: v.id,
+    name: v.name,
+    caption: [v.height ? `${v.height}p` : null, v.added ? fmtArrived(v.added) : null].filter(Boolean).join(' · '),
+    thumb: `/api/thumb/${v.id}`,
+    length: v.duration ? fmtTime(v.duration) : '',
+    progress: partWay(v),
+    watched: v.watched,
+  })
+  el.addEventListener('click', (e) => {
+    e.preventDefault()
+    playVault(queue, queue.indexOf(v))
+  })
+  return el
+}
+
+/**
+ * Play `queue[i]`, with the rest of the queue lined up behind it: when a
+ * video ends the player starts the next on its own, and the Next button and
+ * the "Up next" card do the same on demand.
+ */
+async function playVault(queue, i) {
+  const item = queue[i]
+  if (!item) return
+  const stream = await api(`/api/vault/stream/${item.id}?caps=${encodeURIComponent(CAPS)}`).catch(() => null)
+  if (!stream) {
+    // Locked again (idle too long, or the server restarted): back to the PIN.
+    if (player.root.classList.contains('open')) history.back()
+    return route()
+  }
+  const progress = await api(`/api/progress/${item.id}`).catch(() => ({ position: 0 }))
+  const startAt = !progress.watched && progress.position > 30 && progress.position < (stream.duration ?? Infinity) * 0.95 ? progress.position : 0
+  const next = queue[i + 1]
+  lastVaultPlayed = item.id
+  player.open(stream, { name: item.name, type: 'private', private: true }, {
+    startAt,
+    streams: [stream],
+    subtitle: [item.folder, queue.length > 1 ? `${i + 1} of ${queue.length}` : null].filter(Boolean).join(' · '),
+    next: next ? { label: next.name, image: `/api/thumb/${next.id}`, play: () => playVault(queue, i + 1) } : null,
+    onClose: refreshVaultTiles,
+  })
+}
+
+/** After the player closes: bring the tiles' progress up to date and put focus back on what was playing. */
+async function refreshVaultTiles() {
+  if (!location.hash.startsWith('#/vault')) return
+  const fresh = await api('/api/vault/library').catch(() => null)
+  if (!fresh) return route()
+  const byId = new Map(fresh.items.map((v) => [String(v.id), v]))
+  for (const el of view.querySelectorAll('[data-vid]')) {
+    const v = byId.get(el.dataset.vid)
+    if (!v) continue
+    const pct = partWay(v)
+    el.querySelector('.tick').hidden = !v.watched
+    el.querySelector('.progress-bar').hidden = !pct
+    el.querySelector('.progress-bar > i').style.width = `${Math.round(pct * 100)}%`
+  }
+  const last = view.querySelector(`.grid [data-vid="${lastVaultPlayed}"]`) ?? view.querySelector(`[data-vid="${lastVaultPlayed}"]`)
+  if (last) { last.focus({ preventScroll: true }); reveal(last) }
+}
+
+const shuffled = (list) => {
+  const out = [...list]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
+
+function vaultHome(items) {
+  const folders = new Map()
+  for (const v of items) {
+    const list = folders.get(v.folder)
+    if (list) list.push(v)
+    else folders.set(v.folder, [v])
+  }
+  for (const list of folders.values()) list.sort(byName)
+  const names = [...folders.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+
+  view.replaceChildren()
+  const head = document.createElement('section')
+  head.className = 'vault-head'
+  head.innerHTML = `
+    <h1>Private</h1>
+    <p>${fmtCount(items.length)} videos · ${names.length} folders</p>
+    <div class="actions">
+      <button class="btn" id="v-shuffle">${ICON.play} Shuffle everything</button>
+      <button class="btn" id="v-lock">${ICON.lock} Lock</button>
+      <a class="btn" href="#/vault/pin">Change PIN</a>
+    </div>`
+  view.append(head)
+  $('v-shuffle').addEventListener('click', () => playVault(shuffled(items), 0))
+  $('v-lock').addEventListener('click', () => { location.hash = '#/' })
+
+  if (items.length === 0) {
+    view.insertAdjacentHTML('beforeend', '<div class="empty">Nothing indexed here yet. A first scan of a large folder takes a few minutes.</div>')
+    return
+  }
+
+  const queueOf = (v) => folders.get(v.folder)
+  const railOf = (title, list) => {
+    if (list.length === 0) return
+    const row = document.createElement('section')
+    row.className = 'row'
+    row.innerHTML = `<h2>${esc(title)}</h2><div class="rail"></div>`
+    row.querySelector('.rail').append(...list.map((v) => videoTile(v, queueOf(v))))
+    view.append(row)
+  }
+  railOf('Continue watching', items.filter((v) => partWay(v) > 0 && partWay(v) < 0.95).sort((a, b) => (b.playedAt ?? 0) - (a.playedAt ?? 0)).slice(0, 20))
+
+  const row = document.createElement('section')
+  row.className = 'row'
+  row.innerHTML = '<h2>Folders</h2><div class="grid vault"></div>'
+  row.querySelector('.grid').append(...names.map((name) => {
+    const list = folders.get(name)
+    const seen = list.filter((v) => v.watched).length
+    return vaultTile({
+      href: `#/vault/folder/${encodeURIComponent(name)}`,
+      name: name || 'Loose files',
+      caption: `${list.length} video${list.length === 1 ? '' : 's'}${seen ? ` · ${seen} watched` : ''}`,
+      thumb: `/api/thumb/${list[0].id}`,
+    })
+  }))
+  view.append(row)
+
+  railOf('Recently added', [...items].sort((a, b) => b.added - a.added).slice(0, 24))
+
+  if (IS_TV) (view.querySelector('.rail .card') ?? view.querySelector('.grid .card'))?.focus({ preventScroll: true })
+}
+
+function vaultFolder(items, folder) {
+  let order = 'name'
+  try { order = localStorage.getItem('marquee.vault.sort') === 'added' ? 'added' : 'name' } catch {}
+  const all = items.filter((v) => v.folder === folder)
+  if (all.length === 0) { location.replace('#/vault'); return }
+  const sorted = () => (order === 'added' ? [...all].sort((a, b) => b.added - a.added || byName(a, b)) : [...all].sort(byName))
+  const total = all.reduce((sum, v) => sum + (v.duration ?? 0), 0)
+
+  view.replaceChildren()
+  const head = document.createElement('section')
+  head.className = 'vault-head'
+  head.innerHTML = `
+    <h1>${esc(folder || 'Loose files')}</h1>
+    <p>${all.length} video${all.length === 1 ? '' : 's'}${total ? ` · ${fmtRuntime(total)}` : ''}</p>
+    <div class="actions">
+      <button class="btn primary" id="v-play">${ICON.play} Play folder</button>
+      <button class="btn" id="v-shuffle">Shuffle</button>
+      <button class="chip" id="v-sort"></button>
+      <a class="chip" href="#/vault">All folders</a>
+    </div>`
+  const grid = document.createElement('div')
+  grid.className = 'grid vault'
+  view.append(head, grid)
+
+  const draw = () => {
+    const list = sorted()
+    $('v-sort').textContent = order === 'added' ? 'Newest first' : 'By name'
+    grid.replaceChildren(...list.map((v) => videoTile(v, list)))
+  }
+  draw()
+
+  // "Play folder" picks up where the folder was left: the first video not yet
+  // finished, or the top once every one has been.
+  $('v-play').addEventListener('click', async () => {
+    const fresh = await api('/api/vault/library').catch(() => null)
+    const seen = new Set((fresh?.items ?? all).filter((v) => v.watched).map((v) => v.id))
+    const list = sorted()
+    const start = list.findIndex((v) => !seen.has(v.id))
+    playVault(list, Math.max(0, start))
+  })
+  $('v-shuffle').addEventListener('click', () => playVault(shuffled(all), 0))
+  $('v-sort').addEventListener('click', () => {
+    order = order === 'added' ? 'name' : 'added'
+    try { localStorage.setItem('marquee.vault.sort', order) } catch {}
+    draw()
+    $('v-sort').focus()
+  })
+}
+
+async function vaultPage(parts) {
+  const state = await readVaultState()
+  if (!state.configured) { location.replace('#/'); return }
+  if (!state.pinSet) return pinScreen('choose', state)
+  if (!state.unlocked) return pinScreen('unlock', state)
+  if (parts[0] === 'pin') return pinScreen('change', state)
+
+  const { items } = await api('/api/vault/library')
+  if (parts[0] === 'folder') return vaultFolder(items, parts[1] ?? '')
+  return vaultHome(items)
+}
+
+// A TV app sent to the background (Home, another input) must not come back
+// showing what was on screen: stop, lock, and return to the public side.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden || !IS_TV || !inVault) return
+  if (player.root.classList.contains('open')) { player.onClose = null; player.close() }
+  lockVault()
+  location.replace('#/')
+})
+
 // ------------------------------------------------------------------ router
 
 const search = $('search')
@@ -1821,6 +2213,13 @@ async function route() {
   window.scrollTo(0, 0)
   $('header').classList.toggle('solid', parts[0] !== undefined && parts[0] !== '')
 
+  // Stepping out of the private section locks it behind you.
+  const nowVault = parts[0] === 'vault'
+  if (inVault && !nowVault) lockVault()
+  inVault = nowVault
+  pinPad = null
+  $('vault-link').classList.toggle('active', nowVault)
+
   try {
     if (parts.length === 0) { setActive('home'); search.value = ''; await home(); checkUiBuild() }
     else if (parts[0] === 'movies') { setActive('movies'); await browse('movie', new URLSearchParams(query ?? '')) }
@@ -1828,6 +2227,7 @@ async function route() {
     else if (parts[0] === 'title' && parts[2]) { setActive(null); await detail(parts[1], decodeURIComponent(parts[2])) }
     else if (parts[0] === 'person' && parts[1]) { setActive(null); await person(decodeURIComponent(parts[1])) }
     else if (parts[0] === 'search') { setActive(null); await searchPage(q) }
+    else if (nowVault) { setActive(null); await vaultPage(parts.slice(1).map(decodeURIComponent)) }
     else location.hash = '#/'
   } catch (err) {
     view.innerHTML = `<div class="empty">${esc(err.message)}</div>`
@@ -1956,6 +2356,17 @@ document.addEventListener('keydown', (e) => {
     return
   }
 
+  // On the PIN screen, digits from a keyboard or the remote's number keys go
+  // straight to the PIN, wherever focus happens to be on the pad.
+  if (pinPad && pinPad.el.isConnected && e.target.tagName !== 'INPUT') {
+    const digit = /^[0-9]$/.test(e.key) ? e.key
+      : e.keyCode >= 48 && e.keyCode <= 57 ? String(e.keyCode - 48)
+      : e.keyCode >= 96 && e.keyCode <= 105 ? String(e.keyCode - 96)
+      : null
+    if (digit !== null) { e.preventDefault(); pinPad.press(digit); return }
+    if (e.key === 'Backspace') { e.preventDefault(); pinPad.press('back'); return }
+  }
+
   const key = LEGACY_ARROWS[e.key] ?? e.key
   if (!key.startsWith('Arrow')) return
   // Leave left/right alone inside a text field; up/down still move out of it.
@@ -1991,6 +2402,7 @@ if (IS_TV) {
 }
 
 window.addEventListener('hashchange', route)
+readVaultState()
 window.addEventListener('scroll', () => {
   if (!location.hash || location.hash === '#/') $('header').classList.toggle('solid', window.scrollY > 40)
 }, { passive: true })

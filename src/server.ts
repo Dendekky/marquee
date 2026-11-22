@@ -27,9 +27,25 @@ import { titlesWithPerson, peopleMatching, episodesMatching } from './sources/lo
 import { findSubtitles, fetchSubtitle, providers as subtitleProviders } from './subs/search.ts'
 import { ProviderError } from './subs/providers.ts'
 import { registerDlna, startDlna } from './dlna/index.ts'
+import { registerVault } from './vault/routes.ts'
+import { redactUrl } from './vault/lock.ts'
 import type { MediaType } from './sources/types.ts'
 
-const app = Fastify({ logger: { level: 'info' } })
+const app = Fastify({
+  logger: {
+    level: 'info',
+    // The default request line, minus the session key a private stream's URL carries.
+    serializers: {
+      req: (request) => ({
+        method: request.method,
+        url: redactUrl(request.url),
+        host: request.host,
+        remoteAddress: request.ip,
+        remotePort: request.socket?.remotePort,
+      }),
+    },
+  },
+})
 
 await app.register(fastifyStatic, {
   root: join(import.meta.dirname, 'web'),
@@ -58,6 +74,9 @@ app.get('/api/img/:size/:file', async (request, reply) => {
   reply.header('Cache-Control', 'public, max-age=31536000, immutable')
   return reply.send(buf)
 })
+
+// Before any route exists, so its gate covers every one of them.
+registerVault(app)
 
 // UPnP control points POST SOAP as XML; the DLNA routes want it as a string.
 app.addContentTypeParser(
@@ -430,7 +449,8 @@ function uiBuild(): string {
 
 app.get('/api/status', async () => ({
   ui: uiBuild(),
-  libraries: config.libraries.map((l) => ({ name: l.name, path: l.path, kind: l.kind })),
+  // Locked libraries are not advertised: not their names, not their paths.
+  libraries: config.libraries.filter((l) => !l.locked).map((l) => ({ name: l.name, path: l.path, kind: l.kind })),
   hwaccel: config.hwaccel,
   counts: db
     .prepare(
@@ -438,7 +458,7 @@ app.get('/api/status', async () => ({
          (SELECT COUNT(*) FROM media WHERE kind = 'movie'   AND missing = 0) AS movies,
          (SELECT COUNT(DISTINCT series_title) FROM media WHERE kind = 'episode' AND missing = 0) AS series,
          (SELECT COUNT(*) FROM media WHERE kind = 'episode' AND missing = 0) AS episodes,
-         (SELECT COUNT(*) FROM media WHERE missing = 1) AS missing`,
+         (SELECT COUNT(*) FROM media WHERE missing = 1 AND kind IN ('movie', 'episode')) AS missing`,
     )
     .get(),
 }))

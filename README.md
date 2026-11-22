@@ -42,6 +42,41 @@ Unplugging a drive will *not* wipe your library or watch history — the titles
 simply stop appearing until the drive returns. This is deliberate; see
 `src/scan/scanner.ts`.
 
+### Private libraries
+
+Add `"locked": true` to a library and it is indexed and playable but kept
+behind a PIN:
+
+```json
+{ "name": "Private", "path": "D:/Private", "kind": "mixed", "locked": true }
+```
+
+- A padlock appears in the header. The first visit asks you to choose a
+  four-digit PIN; after that the section opens only with it. Digits can be
+  typed on a keyboard, pressed on the remote's number keys or picked from
+  the on-screen pad.
+- Nothing in a locked library appears on the home screen, in browse, search,
+  New Arrivals, Continue Watching or the TV's DLNA browser, and no file name
+  from it is ever sent to TMDb or a subtitle provider. `/api/status` does
+  not list the library either.
+- Until it is unlocked the server answers 404 for every stream, thumbnail,
+  scrub sheet, progress and subtitle request that names one of its files
+  (`src/vault/routes.ts`), so the lock is not just a hidden page.
+- It locks again when you leave the section, when the TV app goes to the
+  background, after 30 minutes unused, and when the server restarts. Five
+  wrong PINs start a wait that doubles with each further miss.
+- Inside, files appear as they sit on disk: one tile per top-level folder,
+  one per video, with stills cut from the videos themselves. **Play folder**
+  starts at the first video not yet finished and runs through the rest back
+  to back; **Shuffle** does the same in random order; picking a video plays
+  it and then carries on down the folder.
+- Forgotten PIN: stop the server, run `npm run vault:reset`, start it again
+  and choose a new one. Watch history is kept.
+
+The PIN protects the app, not the disk. Anyone who can browse the folder on
+the PC itself can still open the files, and traffic on the home network is
+plain HTTP.
+
 ## How playback works
 
 Three modes, picked per file in `src/stream/compat.ts`:

@@ -32,6 +32,22 @@ async function exists(path: string): Promise<boolean> {
  * usually black, a logo, or a distributor card. Falls back to 60 seconds when
  * the duration is unknown.
  */
+// A folder page can ask for dozens of stills that do not exist yet; each is
+// an ffmpeg process and a seek on a spinning disk, so they take turns.
+const MAX_AT_ONCE = 3
+let running = 0
+const waiting: (() => void)[] = []
+async function turn<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= MAX_AT_ONCE) await new Promise<void>((go) => waiting.push(go))
+  running++
+  try {
+    return await work()
+  } finally {
+    running--
+    waiting.shift()?.()
+  }
+}
+
 async function generate(mediaId: number): Promise<Buffer | null> {
   const row = selectMedia.get(mediaId) as unknown as
     | { path: string; duration: number | null }
@@ -69,7 +85,7 @@ export async function getThumbnail(mediaId: number): Promise<Buffer | null> {
   const running = inFlight.get(mediaId)
   if (running) return running
 
-  const work = generate(mediaId).finally(() => inFlight.delete(mediaId))
+  const work = turn(() => generate(mediaId)).finally(() => inFlight.delete(mediaId))
   inFlight.set(mediaId, work)
   return work
 }

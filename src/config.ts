@@ -7,6 +7,11 @@ export interface Library {
   name: string
   path: string
   kind: LibraryKind
+  /**
+   * A private library: indexed and playable, but shown only behind the PIN
+   * screen. Never in the catalog, search, DLNA or metadata lookups (vault/).
+   */
+  locked?: boolean
 }
 
 export interface Config {

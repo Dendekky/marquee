@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS media (
   id            INTEGER PRIMARY KEY,
   path          TEXT    NOT NULL UNIQUE,
   library       TEXT    NOT NULL,
-  kind          TEXT    NOT NULL,            -- movie | episode
+  kind          TEXT    NOT NULL,            -- movie | episode | private (a locked library; see vault/)
   title         TEXT    NOT NULL,
   year          INTEGER,
   series_title  TEXT,
@@ -147,6 +147,16 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS watchlist (
   id       TEXT PRIMARY KEY,
   added_at INTEGER NOT NULL
+);
+`)
+
+// The PIN for private libraries, as a salted scrypt hash. One row at most.
+db.exec(`
+CREATE TABLE IF NOT EXISTS vault (
+  id     INTEGER PRIMARY KEY CHECK (id = 1),
+  salt   TEXT    NOT NULL,
+  hash   TEXT    NOT NULL,
+  set_at INTEGER NOT NULL
 );
 `)
 
